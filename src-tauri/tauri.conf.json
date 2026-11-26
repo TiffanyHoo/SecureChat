@@ -30,7 +30,8 @@
     }
   },
   "bundle": {
-    "active": false,
+    "active": true,
+    "targets": ["nsis"],
     "icon": [
       "icons/app-icon-32.png",
       "icons/app-icon-128.png",

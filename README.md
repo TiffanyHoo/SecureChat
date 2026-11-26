@@ -25,14 +25,14 @@ pnpm install
 pnpm tauri dev
 ```
 
-构建 Windows 便携可执行文件：
+构建 Windows 安装包（NSIS）：
 
 ```powershell
-pnpm tauri build --no-bundle
-# 产物：target/release/securechat.exe
+pnpm tauri build
+# 产物：target/release/bundle/nsis/SChat_<version>_x64-setup.exe
 ```
 
-目标机器不需要安装 Rust 或 .NET，但需要 WebView2 Runtime。若需 MSI/NSIS 安装包，可执行 `pnpm tauri build`。
+安装包以当前用户身份安装，并在安装过程中自动处理 WebView2 Runtime；卸载可在「应用和功能」中完成。目标机器不需要安装 Rust 或 .NET。
 
 ## 使用方法
 

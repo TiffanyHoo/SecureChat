@@ -114,18 +114,14 @@ jobs:
       - name: Build frontend
         run: pnpm build
 
-      - name: Build Tauri (win-x64, no bundle)
-        run: pnpm tauri build --no-bundle
-
-      - name: Rename artifact
-        shell: pwsh
-        run: Copy-Item target/release/securechat.exe target/release/SChat.exe
+      - name: Build Tauri (win-x64, NSIS)
+        run: pnpm tauri build
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: SChat-win-x64
-          path: target/release/SChat.exe
+          name: SChat-win-x64-nsis
+          path: target/release/bundle/nsis/*-setup.exe
           if-no-files-found: error
 
       - name: Create GitHub Release
@@ -134,7 +130,8 @@ jobs:
         shell: pwsh
         run: |
           $tag = "v${{ env.SCHAT_VERSION }}"
-          gh release create $tag "target/release/SChat.exe" `
+          $installer = Get-ChildItem target/release/bundle/nsis/*-setup.exe | Select-Object -First 1
+          gh release create $tag $installer.FullName `
             --target "${{ github.sha }}" `
-            --title "SecureChat $tag" `
-            --notes "Tauri Windows 便携版（需要系统 WebView2 Runtime），commit ${{ github.sha }}"
+            --title "SChat $tag" `
+            --notes "Windows NSIS 安装包（自动处理 WebView2 Runtime），commit ${{ github.sha }}"

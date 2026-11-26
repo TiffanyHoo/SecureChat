@@ -146,10 +146,10 @@ SecureChat/
 2. `pnpm test` 与 `pnpm build`。
 3. Rust 与旧 .NET 客户端双角色互操作：双方分别创建/加入，验证双向消息和双方发起 Rekey。
 4. 两个 Rust 实例验证聊天、自动/手动/同时 Rekey、OVER、异常断开和防重放。
-5. `pnpm tauri build --no-bundle` 构建 Windows 可执行文件，并验证托盘、后台通知、取消监听和窗口最小尺寸。
+5. `pnpm tauri build` 构建 Windows NSIS 安装包并安装验证，确认托盘、后台通知、取消监听和窗口最小尺寸。
 
 ## 部署与边界
 
-- Windows 发布产物为 `target/release/securechat.exe`；不需要 .NET 或 Rust 运行时，但依赖系统 WebView2 Runtime。
+- Windows 发布产物为 NSIS 安装包（`target/release/bundle/nsis/SChat_<version>_x64-setup.exe`）；不需要 .NET 或 Rust 运行时，安装时自动处理 WebView2 Runtime。
 - 不保存历史消息，不做定长填充或流量分析防护，不提供账号、中继、多会话和 NAT 穿透。
 - 点对点直连跨公网使用时，端口映射、防火墙和对方可达地址由用户负责。
