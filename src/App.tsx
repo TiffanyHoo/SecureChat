@@ -110,7 +110,7 @@ export default function App() {
       transition={springEnter}
       className="grid h-dvh w-full grid-rows-[auto_minmax(0,1fr)_auto_auto] bg-bg font-sans text-ink"
     >
-      <h1 className="sr-only">SecureChat</h1>
+      <h1 className="sr-only">SChat</h1>
       <header className="z-10 flex items-center justify-between gap-3 border-b border-line bg-surface/90 px-4 py-2.5 backdrop-blur">
         <div className="flex min-w-0 items-center gap-2.5">
           <motion.span

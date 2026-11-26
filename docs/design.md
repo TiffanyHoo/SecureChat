@@ -1,8 +1,8 @@
-# SecureChat — Tauri 端到端加密聊天桌面应用设计
+# SChat — Tauri 端到端加密聊天桌面应用设计
 
 ## 概述
 
-SecureChat 用于两台机器之间的秘密通话。Tauri 版采用 **React + TypeScript** 界面、**Tauri 2** 桌面壳和独立 **Rust Core**，保持既有 v1 线路协议不变，可与旧 WinUI/.NET 客户端互通。
+SChat 用于两台机器之间的秘密通话。Tauri 版采用 **React + TypeScript** 界面、**Tauri 2** 桌面壳和独立 **Rust Core**，保持既有 v1 线路协议不变，可与旧 WinUI/.NET 客户端互通。
 
 - **传输**：TCP 直连全双工；创建方监听，加入方通过房间码连接。
 - **加密**：P-256 ECDH 临时密钥 + PSK 认证 + HKDF-SHA256 + AES-256-GCM，并定期轮换密钥。

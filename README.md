@@ -1,4 +1,4 @@
-# SecureChat
+# SChat
 
 基于 **Tauri 2 + React + TypeScript + Rust** 的端到端加密聊天桌面应用。两台机器通过 TCP 直连秘密通话，线路全程密文（含显示名），界面只显示解密后的明文。
 

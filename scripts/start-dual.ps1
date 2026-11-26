@@ -1,4 +1,4 @@
-﻿# 启动 SecureChat 双实例（tauri dev 模式，前端走 vite 热更新，无需 release 产物）：
+﻿# 启动 SChat 双实例（tauri dev 模式，前端走 vite 热更新，无需 release 产物）：
 #   vite   —— 全局唯一一份（1428 空闲时拉起，否则复用，常驻独立控制台窗口）
 #   实例 A —— 创建房间
 #   实例 B —— 加入房间
@@ -6,7 +6,7 @@
 # 说明：
 #   - 两个实例用 --config 把 beforeDevCommand 置空（scripts\tauri.no-dev-server.json），
 #     不再各自拉 vite；tauri CLI 会自己轮询 devUrl 直到 vite 就绪才启动应用，无竞态；
-#   - 两个实例使用独立 WebView2 用户数据目录（%TEMP%\SecureChat-A / SecureChat-B），
+#   - 两个实例使用独立 WebView2 用户数据目录（%TEMP%\SChat-A / SChat-B），
 #     避免窗口起不来；
 #   - 每个实例一个控制台窗口展示 tauri/cargo 日志，关闭窗口或 Ctrl+C 即停对应实例；
 #   - vite 常驻后台，重跑脚本秒复用；想彻底清理需关闭 vite 那个控制台窗口。
@@ -25,11 +25,11 @@ else {
 }
 
 # 实例 A（创建房间）
-$env:WEBVIEW2_USER_DATA_FOLDER = "$env:TEMP\SecureChat-A"
+$env:WEBVIEW2_USER_DATA_FOLDER = "$env:TEMP\SChat-A"
 Start-Process pnpm.cmd -ArgumentList $instanceArgs
 
 # 实例 B（加入房间）
-$env:WEBVIEW2_USER_DATA_FOLDER = "$env:TEMP\SecureChat-B"
+$env:WEBVIEW2_USER_DATA_FOLDER = "$env:TEMP\SChat-B"
 Start-Process pnpm.cmd -ArgumentList $instanceArgs
 
-Write-Host '已启动两个 SecureChat 实例（A：创建房间 / B：加入房间）'
+Write-Host '已启动两个 SChat 实例（A：创建房间 / B：加入房间）'

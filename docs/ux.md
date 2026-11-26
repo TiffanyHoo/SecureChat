@@ -1,8 +1,8 @@
-# SecureChat — UX 设计
+# SChat — UX 设计
 
 ## 概述
 
-SecureChat 桌面端界面由以下互斥视图构成，全部基于 React + TypeScript + Tailwind（设计令牌见 `src/ui/theme.css`）：
+SChat 桌面端界面由以下互斥视图构成，全部基于 React + TypeScript + Tailwind（设计令牌见 `src/ui/theme.css`）：
 
 1. **显示名引导（NameSetup）**：首次启动（localStorage 未保存过名称）时覆盖全屏，设置一次后记住。
 2. **连接面板（ConnectionPanel）**：创建/加入房间二选一，展示生成的房间码与连接状态。

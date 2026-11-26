@@ -8,12 +8,12 @@ use tauri::{
 };
 use tauri_plugin_notification::NotificationExt;
 
-const BASE_TITLE: &str = "SecureChat 安全通话";
+const BASE_TITLE: &str = "SChat";
 static UNREAD: AtomicU32 = AtomicU32::new(0);
 static TRAY_TIP_SHOWN: AtomicBool = AtomicBool::new(false);
 
 pub fn setup(app: &App) -> Result<(), Box<dyn std::error::Error>> {
-    let show = MenuItem::with_id(app, "show", "显示 SecureChat", true, None::<&str>)?;
+    let show = MenuItem::with_id(app, "show", "显示 SChat", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&show, &quit])?;
     let icon = Image::from_bytes(include_bytes!("../icons/app-icon-32.png"))?;
@@ -59,7 +59,7 @@ pub fn handle_window_event(window: &tauri::Window, event: &WindowEvent) {
                     .notification()
                     .builder()
                     .title(BASE_TITLE)
-                    .body("已最小化到托盘，后台仍会接收加密消息。")
+                    .body("已最小化到托盘")
                     .show();
             }
         }
@@ -92,7 +92,7 @@ pub fn notify_incoming(app: &AppHandle, sender: &str) {
     let _ = app
         .notification()
         .builder()
-        .title("SecureChat 新消息")
+        .title("SChat 新消息")
         .body(format!("{sender} 发来一条加密消息"))
         .show();
     play_message_sound();

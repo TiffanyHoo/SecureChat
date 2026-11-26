@@ -24,5 +24,5 @@ pub fn run() {
         })
         .on_window_event(desktop::handle_window_event)
         .run(tauri::generate_context!())
-        .expect("error while running SecureChat");
+        .expect("error while running SChat");
 }
