@@ -84,8 +84,6 @@ jobs:
     needs: check
     if: needs.check.outputs.should_release == 'true'
     runs-on: windows-latest
-    env:
-      SCHAT_VERSION: ${{ needs.check.outputs.version }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -111,27 +109,16 @@ jobs:
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Build frontend
-        run: pnpm build
-
-      - name: Build Tauri (win-x64, NSIS)
-        run: pnpm tauri build
-
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: SChat-win-x64-nsis
-          path: target/release/bundle/nsis/*-setup.exe
-          if-no-files-found: error
-
-      - name: Create GitHub Release
+      - name: Build and release
+        uses: tauri-apps/tauri-action@v0
         env:
-          GH_TOKEN: ${{ github.token }}
-        shell: pwsh
-        run: |
-          $tag = "v${{ env.SCHAT_VERSION }}"
-          $installer = Get-ChildItem target/release/bundle/nsis/*-setup.exe | Select-Object -First 1
-          gh release create $tag $installer.FullName `
-            --target "${{ github.sha }}" `
-            --title "SChat $tag" `
-            --notes "Windows NSIS 安装包（自动处理 WebView2 Runtime），commit ${{ github.sha }}"
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          tagName: v__VERSION__
+          releaseName: SChat v__VERSION__
+          releaseBody: 详见仓库提交记录；产物为 Windows NSIS 安装包（自动处理 WebView2 Runtime），commit ${{ github.sha }}
+          releaseDraft: false
+          prerelease: false
+          includeUpdaterJson: true

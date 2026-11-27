@@ -34,6 +34,17 @@ pnpm tauri build
 
 安装包以当前用户身份安装，并在安装过程中自动处理 WebView2 Runtime；卸载可在「应用和功能」中完成。目标机器不需要安装 Rust 或 .NET。
 
+## 自动更新
+
+应用启动后会静默检查 GitHub Releases 上的 `latest.json`，发现新版本弹窗提示，**用户点击「立即更新」后才下载并安装**；托盘菜单里另有「检查更新」入口。更新包使用 minisign 签名校验，公钥固化在 `src-tauri/tauri.conf.json` 的 `plugins.updater.pubkey`。
+
+发布需要配置两个仓库 Secrets：
+
+- `TAURI_SIGNING_PRIVATE_KEY`：私钥内容（本地生成于 `.keys/schat.key`，不入库）
+- `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`：私钥口令，生成时未设口令则留空
+
+私钥丢失将无法再给已安装用户推送更新，务必离线备份。
+
 ## 使用方法
 
 1. **创建房间**（一方）：填显示名，选择对方可达的本机 IP，按需调整端口和换钥周期，点击「创建房间」。

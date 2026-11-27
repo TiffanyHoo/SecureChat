@@ -32,6 +32,7 @@
   "bundle": {
     "active": true,
     "targets": ["nsis"],
+    "createUpdaterArtifacts": true,
     "icon": [
       "icons/app-icon-32.png",
       "icons/app-icon-128.png",
@@ -39,5 +40,16 @@
       "icons/app-icon-512.png",
       "icons/app.ico"
     ]
+  },
+  "plugins": {
+    "updater": {
+      "endpoints": [
+        "https://github.com/TiffanyHoo/SecureChat/releases/latest/download/latest.json"
+      ],
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEYzODgwQ0ExNTAwQzZGNDMKUldSRGJ3eFFvUXlJOHlRK0dCc293MjU1VkttdmxCcUQ0WEZ3andhK2hpeGg4SHRQVDhZVTlKVUwK",
+      "windows": {
+        "installMode": "passive"
+      }
+    }
   }
 }

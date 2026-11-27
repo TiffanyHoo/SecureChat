@@ -73,3 +73,20 @@ export type SessionEvent = EventEnvelope &
     | { kind: 'reaction'; payload: { uid: string; reaction: string } }
     | { kind: 'disconnected'; payload: { reason: string } }
   );
+
+export type UpdateStatusKind =
+  | 'checking'
+  | 'none'
+  | 'available'
+  | 'downloading'
+  | 'installing'
+  | 'error';
+
+export interface UpdateStatus {
+  kind: UpdateStatusKind;
+  version: string | null;
+  currentVersion: string | null;
+  notes: string | null;
+  progress: number | null;
+  message: string | null;
+}

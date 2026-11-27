@@ -14,8 +14,9 @@ static TRAY_TIP_SHOWN: AtomicBool = AtomicBool::new(false);
 
 pub fn setup(app: &App) -> Result<(), Box<dyn std::error::Error>> {
     let show = MenuItem::with_id(app, "show", "显示 SChat", true, None::<&str>)?;
+    let check_update = MenuItem::with_id(app, "check-update", "检查更新", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&show, &quit])?;
+    let menu = Menu::with_items(app, &[&show, &check_update, &quit])?;
     let icon = Image::from_bytes(include_bytes!("../icons/app-icon-32.png"))?;
 
     TrayIconBuilder::with_id("main-tray")
@@ -26,6 +27,7 @@ pub fn setup(app: &App) -> Result<(), Box<dyn std::error::Error>> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "show" => show_main_window(app),
+            "check-update" => crate::updater::check_manually(app.clone()),
             "quit" => crate::commands::shutdown(app),
             _ => {}
         })

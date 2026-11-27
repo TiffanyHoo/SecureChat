@@ -8,6 +8,7 @@ import type {
   OverKind,
   SessionEvent,
   SessionSnapshot,
+  UpdateStatus,
 } from './types';
 
 export const createRoom = (params: CreateRoomParams) =>
@@ -29,3 +30,8 @@ export const sendOver = (sessionId: number, kind: OverKind) =>
 
 export const onSessionEvent = (handler: (event: SessionEvent) => void) =>
   listen<SessionEvent>('session-event', (event) => handler(event.payload));
+
+export const checkUpdate = (manual: boolean) => invoke<void>('check_update', { manual });
+export const installUpdate = () => invoke<void>('install_update');
+export const onUpdateStatus = (handler: (status: UpdateStatus) => void) =>
+  listen<UpdateStatus>('update-status', (event) => handler(event.payload));
