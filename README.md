@@ -38,10 +38,11 @@ pnpm tauri build
 
 应用启动后会静默检查 GitHub Releases 上的 `latest.json`，发现新版本弹窗提示，**用户点击「立即更新」后才下载并安装**；托盘菜单里另有「检查更新」入口。更新包使用 minisign 签名校验，公钥固化在 `src-tauri/tauri.conf.json` 的 `plugins.updater.pubkey`。
 
-发布需要配置两个仓库 Secrets：
+发布需要配置仓库 Secret：
 
 - `TAURI_SIGNING_PRIVATE_KEY`：私钥内容（本地生成于 `.keys/schat.key`，不入库）
-- `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`：私钥口令，生成时未设口令则留空
+
+当前私钥没有口令，所以**不要**再配置 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`：未设置的 Secret 会被注入为空字符串，签名器会误按「有口令」解密并失败。若以后给私钥加了口令，再补该 Secret 并在 workflow 中恢复对应环境变量。
 
 私钥丢失将无法再给已安装用户推送更新，务必离线备份。
 

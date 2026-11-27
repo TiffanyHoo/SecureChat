@@ -114,7 +114,8 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # 私钥无口令时不要传 TAURI_SIGNING_PRIVATE_KEY_PASSWORD：
+          # 未配置的 Secret 会被注入为空字符串，签名器会误按“有口令”解密而失败
         with:
           tagName: v__VERSION__
           releaseName: SChat v__VERSION__
