@@ -497,6 +497,7 @@ struct Actor {
     recv_counters: HashMap<u32, u32>,
     rekey: Option<RekeyState>,
     last_receive: Instant,
+    last_send: Instant,
     rotation_deadline: Instant,
     next_rotation_unix_ms: i64,
 }
@@ -527,6 +528,7 @@ impl Actor {
             recv_counters: HashMap::new(),
             rekey: None,
             last_receive: Instant::now(),
+            last_send: Instant::now(),
             rotation_deadline: Instant::now(),
             next_rotation_unix_ms: 0,
         }
@@ -553,6 +555,7 @@ impl Actor {
         self.keys = Some(keys);
         self.send_counter = 0;
         self.last_receive = Instant::now();
+        self.last_send = Instant::now();
         self.reset_rotation();
         update_snapshot(&self.snapshot, |snapshot| {
             snapshot.state = ConnState::Established;
@@ -911,7 +914,9 @@ impl Actor {
         let frame = Frame::new(frame_type, keys.epoch, payload)?;
         let writer = self.writer.as_mut().ok_or(Error::Closed)?;
         self.send_counter = counter;
-        write_frame(writer, &frame).await
+        write_frame(writer, &frame).await?;
+        self.last_send = Instant::now();
+        Ok(())
     }
 
     async fn begin_rekey(&mut self, waiter: Option<Response>) -> Result<()> {
@@ -1045,7 +1050,10 @@ impl Actor {
         if self.last_receive.elapsed() > Duration::from_secs(self.options.dead_seconds) {
             return Err(Error::Timeout("connection dead timeout"));
         }
-        if self.last_receive.elapsed() >= Duration::from_secs(self.options.keep_alive_seconds) {
+        // Ping 没有应答帧，所以保活必须以“本端多久没发”为准，两侧各自独立保活，
+        // 不能依赖“多久没收到”，否则持续 ping 的一方会把对方的接收时间不断刷新，
+        // 对方永远不需要 ping，而自己最终触发 dead timeout。
+        if self.last_send.elapsed() >= Duration::from_secs(self.options.keep_alive_seconds) {
             self.send_encrypted(FrameType::Ping, &[]).await?;
         }
         Ok(())

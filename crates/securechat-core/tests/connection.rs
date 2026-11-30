@@ -42,12 +42,44 @@ async fn create_pair_with_psk(server_psk: &str, client_psk: &str) -> Pair {
     )
     .await
     .unwrap();
+    into_pair(server, client, server_events, client_events)
+}
+
+fn into_pair(
+    server: SecureConnection,
+    client: SecureConnection,
+    server_events: mpsc::UnboundedReceiver<ConnectionEvent>,
+    client_events: mpsc::UnboundedReceiver<ConnectionEvent>,
+) -> Pair {
     Pair {
         server,
         client,
         server_events,
         client_events,
     }
+}
+
+async fn create_pair_with_options(
+    server_options: SecureChatOptions,
+    client_options: SecureChatOptions,
+) -> Pair {
+    let (server_sender, server_events) = mpsc::unbounded_channel();
+    let (client_sender, client_events) = mpsc::unbounded_channel();
+    let server = SecureConnection::listen(0, PSK, "监听方", server_options, server_sender)
+        .await
+        .unwrap();
+    let port = server.local_port().unwrap();
+    let client = SecureConnection::connect(
+        "127.0.0.1",
+        port,
+        PSK,
+        "连接方",
+        client_options,
+        client_sender,
+    )
+    .await
+    .unwrap();
+    into_pair(server, client, server_events, client_events)
 }
 
 async fn wait_established(
@@ -380,6 +412,44 @@ async fn repeated_rekeys_form_a_chain_and_keep_both_directions_usable() {
         assert_ne!(pair.client.fingerprint(), previous_fingerprint);
         previous_fingerprint = pair.client.fingerprint();
     }
+    pair.client.disconnect().await.unwrap();
+    pair.server.disconnect().await.unwrap();
+}
+
+#[tokio::test]
+async fn idle_session_keeps_both_sides_alive() {
+    // 保活间隔必须大于 1 秒巡检周期才会暴露缺陷；监听方保活更频繁，必然率先 ping
+    let server_options = SecureChatOptions {
+        rotation_minutes: 10,
+        keep_alive_seconds: 1,
+        dead_seconds: 3,
+    };
+    let client_options = SecureChatOptions {
+        rotation_minutes: 10,
+        keep_alive_seconds: 2,
+        dead_seconds: 3,
+    };
+    let mut pair = create_pair_with_options(server_options, client_options).await;
+    wait_established(&mut pair.server_events).await;
+    wait_established(&mut pair.client_events).await;
+    pair.client
+        .send_message("uid-idle", "之后双方都不再发言")
+        .await
+        .unwrap();
+    next_message(&mut pair.server_events).await;
+
+    // 静默时长超过 dead_seconds，保活不依赖任何一方持续发言
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(pair.server.state(), ConnState::Established);
+    assert_eq!(pair.client.state(), ConnState::Established);
+    pair.server
+        .send_message("uid-after-idle", "静默后仍然可达")
+        .await
+        .unwrap();
+    assert_eq!(
+        next_message(&mut pair.client_events).await.1,
+        "静默后仍然可达"
+    );
     pair.client.disconnect().await.unwrap();
     pair.server.disconnect().await.unwrap();
 }
