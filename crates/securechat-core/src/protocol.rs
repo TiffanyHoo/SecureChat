@@ -20,6 +20,9 @@ pub enum FrameType {
     RekeyRequest = 8,
     Over = 9,
     Reaction = 10,
+    AttachmentMeta = 11,
+    AttachmentChunk = 12,
+    AttachmentAbort = 13,
 }
 
 impl TryFrom<u8> for FrameType {
@@ -37,6 +40,9 @@ impl TryFrom<u8> for FrameType {
             8 => Ok(Self::RekeyRequest),
             9 => Ok(Self::Over),
             10 => Ok(Self::Reaction),
+            11 => Ok(Self::AttachmentMeta),
+            12 => Ok(Self::AttachmentChunk),
+            13 => Ok(Self::AttachmentAbort),
             _ => Err(Error::InvalidFrame(format!("unknown frame type {value}"))),
         }
     }

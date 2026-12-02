@@ -9,6 +9,9 @@ const mocks = vi.hoisted(() => ({
   joinRoom: vi.fn(),
   disconnect: vi.fn(),
   sendMessage: vi.fn(),
+  sendImage: vi.fn(),
+  cancelImage: vi.fn(),
+  getAttachment: vi.fn(),
   sendReaction: vi.fn(),
   rekeyNow: vi.fn(),
   sendOver: vi.fn(),
@@ -23,6 +26,9 @@ vi.mock('./api', () => ({
   joinRoom: mocks.joinRoom,
   disconnect: mocks.disconnect,
   sendMessage: mocks.sendMessage,
+  sendImage: mocks.sendImage,
+  cancelImage: mocks.cancelImage,
+  getAttachment: mocks.getAttachment,
   sendReaction: mocks.sendReaction,
   rekeyNow: mocks.rekeyNow,
   sendOver: mocks.sendOver,
@@ -55,6 +61,9 @@ describe('App', () => {
     mocks.getSnapshot.mockResolvedValue(emptySnapshot);
     mocks.createRoom.mockResolvedValue({ sessionId: 1, roomCode: 'SC1-test-room' });
     mocks.sendMessage.mockResolvedValue(undefined);
+    mocks.sendImage.mockResolvedValue(undefined);
+    mocks.cancelImage.mockResolvedValue(undefined);
+    mocks.getAttachment.mockResolvedValue(new ArrayBuffer(0));
     mocks.sendOver.mockResolvedValue(undefined);
     mocks.disconnect.mockResolvedValue(undefined);
   });

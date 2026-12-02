@@ -5,13 +5,56 @@ import {
   initialSessionState,
   isConnected,
   sessionReducer,
+  type ChatMessage,
   type SessionAction,
   type SessionState,
 } from '../store';
-import type { CreateRoomParams, JoinRoomParams, SessionEvent } from '../types';
+import type {
+  AttachmentReadyPayload,
+  CreateRoomParams,
+  JoinRoomParams,
+  SessionEvent,
+} from '../types';
 
 const errorMessage = (error: unknown) => (error instanceof Error ? error.message : String(error));
 const wait = (milliseconds: number) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+
+const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
+
+const startsWithBytes = (bytes: Uint8Array, signature: number[]) =>
+  signature.every((value, index) => bytes[index] === value);
+
+const sniffImageMime = (bytes: Uint8Array) => {
+  if (startsWithBytes(bytes, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) {
+    return 'image/png';
+  }
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  if (startsWithBytes(bytes, [0x47, 0x49, 0x46, 0x38])) {
+    return 'image/gif';
+  }
+  if (
+    bytes.length >= 12 &&
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    return 'image/webp';
+  }
+  return '';
+};
+
+const revokeAttachmentUrls = (messages: ChatMessage[]) => {
+  for (const message of messages) {
+    if (message.attachment?.url) URL.revokeObjectURL(message.attachment.url);
+  }
+};
 
 const newMessageUid = () =>
   typeof crypto !== 'undefined' && 'randomUUID' in crypto
@@ -27,6 +70,40 @@ export function useSession() {
     reactDispatch(action);
   }, []);
 
+  const hydrating = useRef(new Set<string>());
+
+  const hydrateAttachment = useCallback(
+    async (sessionId: number, payload: AttachmentReadyPayload) => {
+      if (hydrating.current.has(payload.uid)) return;
+      hydrating.current.add(payload.uid);
+      try {
+        const bytes = await api.getAttachment(sessionId, payload.uid);
+        if (stateRef.current.sessionId !== sessionId) return;
+        const url = URL.createObjectURL(new Blob([bytes], { type: payload.mime }));
+        if (stateRef.current.sessionId !== sessionId) {
+          URL.revokeObjectURL(url);
+          return;
+        }
+        dispatch({
+          type: 'attachment-hydrated',
+          uid: payload.uid,
+          url,
+          mime: payload.mime,
+          width: payload.width,
+          height: payload.height,
+        });
+      } catch (error) {
+        if (stateRef.current.sessionId !== sessionId) return;
+        dispatch({
+          type: 'attachment-failed',
+          uid: payload.uid,
+          reason: `图片加载失败：${errorMessage(error)}`,
+        });
+      }
+    },
+    [dispatch],
+  );
+
   const finishOver = useCallback(
     async (reason: string) => {
       const current = stateRef.current;
@@ -34,6 +111,7 @@ export function useSession() {
       const sessionId = current.sessionId;
       dispatch({ type: 'over-finish', reason });
       await wait(1200);
+      revokeAttachmentUrls(stateRef.current.messages);
       dispatch({ type: 'over-complete' });
       try {
         await api.disconnect(sessionId, 'OVER 结束');
@@ -53,7 +131,13 @@ export function useSession() {
       if (event.sessionId !== current.sessionId || event.seq <= current.lastSeq) return;
       dispatch({ type: 'event', event });
 
-      if (event.kind === 'over' && event.payload.kind === 'accept') {
+      if (event.kind === 'disconnected') {
+        revokeAttachmentUrls(current.messages);
+      }
+
+      if (event.kind === 'attachment-ready') {
+        void hydrateAttachment(event.sessionId, event.payload);
+      } else if (event.kind === 'over' && event.payload.kind === 'accept') {
         void finishOver('对方接受了 OVER');
       } else if (
         event.kind === 'over' &&
@@ -85,12 +169,13 @@ export function useSession() {
       disposed = true;
       unlisten?.();
     };
-  }, [dispatch, finishOver]);
+  }, [dispatch, finishOver, hydrateAttachment]);
 
   const createRoom = useCallback(
     async (params: CreateRoomParams) => {
       try {
         const result = await api.createRoom(params);
+        revokeAttachmentUrls(stateRef.current.messages);
         dispatch({
           type: 'session-started',
           sessionId: result.sessionId,
@@ -114,6 +199,7 @@ export function useSession() {
     async (params: JoinRoomParams) => {
       try {
         const result = await api.joinRoom(params);
+        revokeAttachmentUrls(stateRef.current.messages);
         dispatch({
           type: 'session-started',
           sessionId: result.sessionId,
@@ -135,6 +221,7 @@ export function useSession() {
   const disconnect = useCallback(async () => {
     const sessionId = stateRef.current.sessionId;
     if (sessionId === null) return;
+    revokeAttachmentUrls(stateRef.current.messages);
     dispatch({ type: 'local-disconnected' });
     try {
       await api.disconnect(sessionId);
@@ -157,6 +244,74 @@ export function useSession() {
         dispatch({ type: 'command-error', message: `发送失败：${errorMessage(error)}` });
         return false;
       }
+    },
+    [dispatch],
+  );
+
+  const sendImage = useCallback(
+    async (sender: string, file: File) => {
+      const current = stateRef.current;
+      if (current.sessionId === null || !isConnected(current)) return false;
+      if (file.size === 0) {
+        dispatch({ type: 'command-error', message: '图片为空，无法发送。' });
+        return false;
+      }
+      if (file.size > MAX_IMAGE_BYTES) {
+        dispatch({ type: 'command-error', message: '单张图片不能超过 20 MB。' });
+        return false;
+      }
+
+      let buffer: ArrayBuffer;
+      try {
+        buffer = await file.arrayBuffer();
+      } catch (error) {
+        dispatch({ type: 'command-error', message: `读取图片失败：${errorMessage(error)}` });
+        return false;
+      }
+      const bytes = new Uint8Array(buffer);
+      const mime = sniffImageMime(bytes);
+      if (!mime) {
+        dispatch({
+          type: 'command-error',
+          message: '无法识别图片格式，仅支持 PNG、JPEG、GIF 或 WebP。',
+        });
+        return false;
+      }
+
+      const uid = newMessageUid();
+      const url = URL.createObjectURL(new Blob([buffer], { type: mime }));
+      dispatch({ type: 'local-image', sender, uid, mime, size: file.size, url });
+      try {
+        await api.sendImage(current.sessionId, uid, mime, 0, 0, bytes);
+        const message = stateRef.current.messages.find((entry) => entry.uid === uid);
+        if (message?.attachment?.status === 'cancelled') {
+          await api.cancelImage(current.sessionId, uid).catch(() => undefined);
+        }
+        return true;
+      } catch (error) {
+        URL.revokeObjectURL(url);
+        dispatch({
+          type: 'attachment-failed',
+          uid,
+          reason: `图片发送失败：${errorMessage(error)}`,
+        });
+        return false;
+      }
+    },
+    [dispatch],
+  );
+
+  const cancelImage = useCallback(
+    async (uid: string) => {
+      const current = stateRef.current;
+      if (current.sessionId === null || !isConnected(current)) return;
+      dispatch({ type: 'attachment-cancelled', uid });
+      await api.cancelImage(current.sessionId, uid).catch((error) => {
+        dispatch({
+          type: 'command-error',
+          message: `取消图片失败：${errorMessage(error)}`,
+        });
+      });
     },
     [dispatch],
   );
@@ -240,6 +395,8 @@ export function useSession() {
     joinRoom,
     disconnect,
     sendMessage,
+    sendImage,
+    cancelImage,
     sendReaction,
     rekeyNow,
     requestOver,

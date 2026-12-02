@@ -12,6 +12,7 @@ use tauri::{AppHandle, Manager, State};
 use tokio::sync::mpsc;
 use zeroize::Zeroizing;
 
+use crate::attachment_store::AttachmentStore;
 use crate::bridge;
 
 #[derive(Default)]
@@ -24,6 +25,7 @@ pub struct Session {
     pub id: u64,
     pub connection: Arc<SecureConnection>,
     pub events: Arc<EventState>,
+    pub attachments: Arc<AttachmentStore>,
 }
 
 #[derive(Default)]
@@ -45,7 +47,9 @@ impl AppState {
     }
 
     fn install(&self, session: Arc<Session>) {
-        *lock(&self.current) = Some(session);
+        if let Some(previous) = lock(&self.current).replace(session) {
+            previous.attachments.clear();
+        }
     }
 
     fn get(&self, session_id: u64) -> Result<Arc<Session>, String> {
@@ -159,11 +163,19 @@ pub async fn create_room(
     )
     .map_err(to_message)?;
     *lock(&events.status) = format!("房间已创建，正在监听端口 {port}，等待对方加入…");
-    bridge::spawn(app, session_id, Arc::clone(&events), receiver);
+    let attachments = Arc::new(AttachmentStore::default());
+    bridge::spawn(
+        app,
+        session_id,
+        Arc::clone(&events),
+        Arc::clone(&attachments),
+        receiver,
+    );
     state.install(Arc::new(Session {
         id: session_id,
         connection,
         events,
+        attachments,
     }));
     Ok(CreateRoomResult {
         session_id,
@@ -198,11 +210,19 @@ pub async fn join_room(
     .await
     .map_err(to_message)?;
     let connection = Arc::new(connection);
-    bridge::spawn(app, session_id, Arc::clone(&events), receiver);
+    let attachments = Arc::new(AttachmentStore::default());
+    bridge::spawn(
+        app,
+        session_id,
+        Arc::clone(&events),
+        Arc::clone(&attachments),
+        receiver,
+    );
     state.install(Arc::new(Session {
         id: session_id,
         connection,
         events,
+        attachments,
     }));
     Ok(JoinRoomResult { session_id })
 }
@@ -233,11 +253,13 @@ pub async fn disconnect(
     reason: Option<String>,
 ) -> Result<(), String> {
     let session = state.get(session_id)?;
-    session
+    let result = session
         .connection
         .disconnect_with_reason(reason.unwrap_or_else(|| "本地主动断开".into()))
         .await
-        .map_err(to_message)
+        .map_err(to_message);
+    session.attachments.clear();
+    result
 }
 
 #[tauri::command]
@@ -253,6 +275,69 @@ pub async fn send_message(
         .send_message(uid, content)
         .await
         .map_err(to_message)
+}
+
+#[tauri::command]
+pub async fn send_image(
+    state: State<'_, AppState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<(), String> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err("图片请求必须使用原始字节载荷".into());
+    };
+    let header = |name: &str| {
+        request
+            .headers()
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned)
+    };
+    let session_id: u64 = header("x-session-id")
+        .ok_or_else(|| "缺少会话标识".to_string())?
+        .parse()
+        .map_err(|_| "无效的会话标识".to_string())?;
+    let uid = header("x-uid").ok_or_else(|| "缺少图片标识".to_string())?;
+    let mime = header("x-mime").ok_or_else(|| "缺少图片类型".to_string())?;
+    let width = header("x-width")
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0);
+    let height = header("x-height")
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0);
+    let session = state.get(session_id)?;
+    session
+        .connection
+        .send_attachment(uid, mime, width, height, bytes.clone())
+        .await
+        .map_err(to_message)
+}
+
+#[tauri::command]
+pub async fn cancel_image(
+    state: State<'_, AppState>,
+    session_id: u64,
+    uid: String,
+) -> Result<(), String> {
+    let session = state.get(session_id)?;
+    session
+        .connection
+        .cancel_attachment(uid)
+        .await
+        .map_err(to_message)
+}
+
+#[tauri::command]
+pub fn get_attachment(
+    state: State<'_, AppState>,
+    session_id: u64,
+    attachment_id: String,
+) -> Result<tauri::ipc::Response, String> {
+    let session = state.get(session_id)?;
+    let stored = session
+        .attachments
+        .take(&attachment_id)
+        .ok_or_else(|| "图片不存在或已释放".to_string())?;
+    Ok(tauri::ipc::Response::new(stored.bytes))
 }
 
 #[tauri::command]

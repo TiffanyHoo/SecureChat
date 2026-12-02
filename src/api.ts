@@ -21,6 +21,27 @@ export const disconnect = (sessionId: number, reason = '本地主动断开') =>
   invoke<void>('disconnect', { sessionId, reason });
 export const sendMessage = (sessionId: number, uid: string, content: string) =>
   invoke<void>('send_message', { sessionId, uid, content });
+export const sendImage = (
+  sessionId: number,
+  uid: string,
+  mime: string,
+  width: number,
+  height: number,
+  bytes: Uint8Array,
+) =>
+  invoke<void>('send_image', bytes, {
+    headers: {
+      'x-session-id': String(sessionId),
+      'x-uid': uid,
+      'x-mime': mime,
+      'x-width': String(width),
+      'x-height': String(height),
+    },
+  });
+export const cancelImage = (sessionId: number, uid: string) =>
+  invoke<void>('cancel_image', { sessionId, uid });
+export const getAttachment = (sessionId: number, attachmentId: string) =>
+  invoke<ArrayBuffer>('get_attachment', { sessionId, attachmentId });
 export const sendReaction = (sessionId: number, uid: string, reaction: string) =>
   invoke<void>('send_reaction', { sessionId, uid, reaction });
 export const rekeyNow = (sessionId: number) =>

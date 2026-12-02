@@ -14,6 +14,11 @@ use tokio::task::JoinHandle;
 use tokio::time::{Instant, MissedTickBehavior};
 use zeroize::Zeroizing;
 
+use crate::attachment::{
+    self, AttachmentAbort, AttachmentAbortReason, AttachmentMeta, ATTACHMENT_CHUNK_SIZE,
+    ATTACHMENT_STALL_TIMEOUT_SECS, MAX_ACTIVE_INBOUND_ATTACHMENTS, MAX_ATTACHMENT_META_SIZE,
+    MAX_ATTACHMENT_SIZE,
+};
 use crate::crypto::{
     build_confirm_mac, build_next_transcript, build_transcript, derive_material, open,
     parse_hello_payload, seal, verify_confirm_mac, EphemeralKey, SessionKeys, CONFIRM_MAC_SIZE,
@@ -116,6 +121,34 @@ pub enum ConnectionEvent {
         uid: String,
         reaction: String,
     },
+    AttachmentStarted {
+        uid: String,
+        mime: String,
+        size: u64,
+        chunks: u32,
+        direction: String,
+        from: String,
+    },
+    AttachmentProgress {
+        uid: String,
+        transferred: u64,
+        total: u64,
+    },
+    AttachmentSent {
+        uid: String,
+    },
+    AttachmentReceived {
+        uid: String,
+        mime: String,
+        size: u64,
+        width: u32,
+        height: u32,
+        bytes: Vec<u8>,
+    },
+    AttachmentFailed {
+        uid: String,
+        reason: String,
+    },
     Disconnected {
         reason: String,
     },
@@ -160,6 +193,18 @@ enum Command {
     SendReaction {
         uid: String,
         reaction: String,
+        response: Response,
+    },
+    SendAttachment {
+        uid: String,
+        mime: String,
+        width: u32,
+        height: u32,
+        bytes: Vec<u8>,
+        response: Response,
+    },
+    CancelAttachment {
+        uid: String,
         response: Response,
     },
     SetDisplayName {
@@ -332,6 +377,41 @@ impl SecureConnection {
         result.await.map_err(|_| Error::Closed)?
     }
 
+    pub async fn send_attachment(
+        &self,
+        uid: impl Into<String>,
+        mime: impl Into<String>,
+        width: u32,
+        height: u32,
+        bytes: Vec<u8>,
+    ) -> Result<()> {
+        let (response, result) = oneshot::channel();
+        self.commands
+            .send(Command::SendAttachment {
+                uid: uid.into(),
+                mime: mime.into(),
+                width,
+                height,
+                bytes,
+                response,
+            })
+            .await
+            .map_err(|_| Error::Closed)?;
+        result.await.map_err(|_| Error::Closed)?
+    }
+
+    pub async fn cancel_attachment(&self, uid: impl Into<String>) -> Result<()> {
+        let (response, result) = oneshot::channel();
+        self.commands
+            .send(Command::CancelAttachment {
+                uid: uid.into(),
+                response,
+            })
+            .await
+            .map_err(|_| Error::Closed)?;
+        result.await.map_err(|_| Error::Closed)?
+    }
+
     pub async fn set_display_name(&self, name: impl Into<String>) -> Result<()> {
         let (response, result) = oneshot::channel();
         self.commands
@@ -454,6 +534,23 @@ impl SessionEnd {
     }
 }
 
+struct OutboundAttachment {
+    meta: AttachmentMeta,
+    bytes: Vec<u8>,
+    meta_payload: Vec<u8>,
+    next_chunk: u32,
+    meta_sent: bool,
+    last_progress_chunk: u32,
+}
+
+struct InboundAttachment {
+    meta: AttachmentMeta,
+    buffer: Vec<u8>,
+    next_chunk: u32,
+    last_at: Instant,
+    last_progress_chunk: u32,
+}
+
 struct RekeyState {
     start_epoch: u32,
     driver: bool,
@@ -495,6 +592,8 @@ struct Actor {
     previous_recv_keys: Option<SessionKeys>,
     send_counter: u32,
     recv_counters: HashMap<u32, u32>,
+    outbound_attachment: Option<OutboundAttachment>,
+    inbound_attachments: HashMap<String, InboundAttachment>,
     rekey: Option<RekeyState>,
     last_receive: Instant,
     last_send: Instant,
@@ -526,6 +625,8 @@ impl Actor {
             previous_recv_keys: None,
             send_counter: 0,
             recv_counters: HashMap::new(),
+            outbound_attachment: None,
+            inbound_attachments: HashMap::new(),
             rekey: None,
             last_receive: Instant::now(),
             last_send: Instant::now(),
@@ -625,6 +726,8 @@ impl Actor {
             Some(Command::SendMessage { response, .. })
             | Some(Command::SendOver { response, .. })
             | Some(Command::SendReaction { response, .. })
+            | Some(Command::SendAttachment { response, .. })
+            | Some(Command::CancelAttachment { response, .. })
             | Some(Command::SetDisplayName { response, .. })
             | Some(Command::Rekey { response }) => {
                 let _ = response.send(Err(Error::NotEstablished));
@@ -661,6 +764,8 @@ impl Actor {
             Duration::from_secs(1),
         );
         maintenance.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let mut attachment_tick = tokio::time::interval(Duration::from_millis(2));
+        attachment_tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
             let rekey_deadline = self.rekey.as_ref().map(|state| state.deadline);
             let rotation_deadline = self.rotation_deadline;
@@ -691,6 +796,9 @@ impl Actor {
                 }
                 _ = maintenance.tick() => {
                     self.maintenance().await?;
+                }
+                _ = attachment_tick.tick(), if self.outbound_attachment.is_some() && self.rekey.is_none() => {
+                    self.pump_outbound_attachment(4).await?;
                 }
                 _ = tokio::time::sleep_until(rotation_deadline) => {
                     self.rotation_deadline = Instant::now() + self.rotation_period();
@@ -752,6 +860,25 @@ impl Actor {
                     return Err(Error::Protocol(reason));
                 }
                 let _ = response.send(Ok(()));
+            }
+            Some(Command::SendAttachment {
+                uid,
+                mime,
+                width,
+                height,
+                bytes,
+                response,
+            }) => match self.enqueue_attachment(uid, mime, width, height, bytes) {
+                Ok(()) => {
+                    let _ = response.send(Ok(()));
+                }
+                Err(error) => {
+                    let _ = response.send(Err(error));
+                }
+            },
+            Some(Command::CancelAttachment { uid, response }) => {
+                let result = self.cancel_attachment(uid).await;
+                let _ = response.send(result);
             }
             Some(Command::SetDisplayName { name, response }) => {
                 self.my_name = name;
@@ -852,6 +979,9 @@ impl Actor {
                     reaction: reaction.reaction,
                 });
             }
+            FrameType::AttachmentMeta => self.handle_attachment_meta(frame).await?,
+            FrameType::AttachmentChunk => self.handle_attachment_chunk(frame).await?,
+            FrameType::AttachmentAbort => self.handle_attachment_abort(frame).await?,
             FrameType::Bye => return Ok(Some(SessionEnd::peer("peer ended the session"))),
             FrameType::Hello | FrameType::Confirm => {
                 return Err(Error::Protocol(format!(
@@ -861,6 +991,337 @@ impl Actor {
             }
         }
         Ok(None)
+    }
+
+    fn enqueue_attachment(
+        &mut self,
+        uid: String,
+        mime: String,
+        width: u32,
+        height: u32,
+        bytes: Vec<u8>,
+    ) -> Result<()> {
+        if self.outbound_attachment.is_some() {
+            return Err(Error::InvalidInput("已有图片正在发送".into()));
+        }
+        if bytes.is_empty() || bytes.len() > MAX_ATTACHMENT_SIZE {
+            return Err(Error::InvalidInput("图片大小超出限制".into()));
+        }
+        let size = bytes.len() as u64;
+        let chunks = attachment::expected_chunks(size)
+            .ok_or_else(|| Error::InvalidInput("图片分片数超出限制".into()))?;
+        let meta = AttachmentMeta {
+            uid,
+            mime,
+            size,
+            chunks,
+            sha256: attachment::sha256_hex(&bytes),
+            width,
+            height,
+        };
+        meta.validate()
+            .map_err(|error| Error::InvalidInput(error.to_string()))?;
+        let meta_payload =
+            serde_json::to_vec(&meta).map_err(|error| Error::Protocol(error.to_string()))?;
+        if meta_payload.len() > MAX_ATTACHMENT_META_SIZE {
+            return Err(Error::InvalidInput("图片元数据过大".into()));
+        }
+        let event = ConnectionEvent::AttachmentStarted {
+            uid: meta.uid.clone(),
+            mime: meta.mime.clone(),
+            size: meta.size,
+            chunks: meta.chunks,
+            direction: "outbound".into(),
+            from: self.my_name.clone(),
+        };
+        self.outbound_attachment = Some(OutboundAttachment {
+            meta,
+            bytes,
+            meta_payload,
+            next_chunk: 0,
+            meta_sent: false,
+            last_progress_chunk: 0,
+        });
+        let _ = self.events.send(event);
+        Ok(())
+    }
+
+    async fn cancel_attachment(&mut self, uid: String) -> Result<()> {
+        if self
+            .outbound_attachment
+            .as_ref()
+            .is_some_and(|attachment| attachment.meta.uid == uid)
+        {
+            let attachment = self.outbound_attachment.take().expect("checked");
+            if attachment.meta_sent {
+                let _ = self
+                    .send_abort(&uid, AttachmentAbortReason::Cancelled)
+                    .await;
+            }
+            self.emit_attachment_failed(&uid, AttachmentAbortReason::Cancelled);
+            return Ok(());
+        }
+        if self.inbound_attachments.remove(&uid).is_some() {
+            let _ = self
+                .send_abort(&uid, AttachmentAbortReason::Cancelled)
+                .await;
+            self.emit_attachment_failed(&uid, AttachmentAbortReason::Cancelled);
+            return Ok(());
+        }
+        Err(Error::InvalidInput("附件不存在或已结束".into()))
+    }
+
+    async fn pump_outbound_attachment(&mut self, max_chunks: usize) -> Result<()> {
+        for _ in 0..max_chunks {
+            let Some(state) = self.outbound_attachment.as_ref() else {
+                return Ok(());
+            };
+            if !state.meta_sent {
+                let payload = state.meta_payload.clone();
+                self.send_encrypted(FrameType::AttachmentMeta, &payload)
+                    .await?;
+                if let Some(state) = self.outbound_attachment.as_mut() {
+                    state.meta_sent = true;
+                }
+                continue;
+            }
+
+            let (uid, index, chunk_len, size, chunks) = {
+                let state = self.outbound_attachment.as_ref().expect("checked");
+                let start = state.next_chunk as usize * ATTACHMENT_CHUNK_SIZE;
+                let end = (start + ATTACHMENT_CHUNK_SIZE).min(state.bytes.len());
+                (
+                    state.meta.uid.clone(),
+                    state.next_chunk,
+                    end - start,
+                    state.meta.size,
+                    state.meta.chunks,
+                )
+            };
+            let payload = {
+                let state = self.outbound_attachment.as_ref().expect("checked");
+                let start = index as usize * ATTACHMENT_CHUNK_SIZE;
+                attachment::encode_attachment_chunk(
+                    &uid,
+                    index,
+                    &state.bytes[start..start + chunk_len],
+                )?
+            };
+            self.send_encrypted(FrameType::AttachmentChunk, &payload)
+                .await?;
+
+            let (finished, progress) = {
+                let state = self.outbound_attachment.as_mut().expect("checked");
+                state.next_chunk += 1;
+                let finished = state.next_chunk >= chunks;
+                let progress = if !finished && state.next_chunk - state.last_progress_chunk >= 8 {
+                    state.last_progress_chunk = state.next_chunk;
+                    Some(((state.next_chunk as u64) * ATTACHMENT_CHUNK_SIZE as u64).min(size))
+                } else {
+                    None
+                };
+                (finished, progress)
+            };
+            if let Some(transferred) = progress {
+                let _ = self.events.send(ConnectionEvent::AttachmentProgress {
+                    uid: uid.clone(),
+                    transferred,
+                    total: size,
+                });
+            }
+            if finished {
+                self.outbound_attachment = None;
+                let _ = self.events.send(ConnectionEvent::AttachmentSent { uid });
+                return Ok(());
+            }
+        }
+        Ok(())
+    }
+
+    async fn handle_attachment_meta(&mut self, frame: Frame) -> Result<()> {
+        let plaintext = self.decrypt_incoming(&frame)?;
+        if plaintext.len() > MAX_ATTACHMENT_META_SIZE {
+            return Ok(());
+        }
+        let Ok(meta) = serde_json::from_slice::<AttachmentMeta>(&plaintext) else {
+            return Ok(());
+        };
+        if !attachment::validate_attachment_uid(&meta.uid) {
+            return Ok(());
+        }
+        if meta.validate().is_err() {
+            let reason = Self::meta_error_reason(&meta);
+            let _ = self.send_abort(&meta.uid, reason).await;
+            self.emit_attachment_failed(&meta.uid, reason);
+            return Ok(());
+        }
+        if self.inbound_attachments.contains_key(&meta.uid) {
+            let _ = self
+                .send_abort(&meta.uid, AttachmentAbortReason::Duplicate)
+                .await;
+            self.emit_attachment_failed(&meta.uid, AttachmentAbortReason::Duplicate);
+            return Ok(());
+        }
+        if self.inbound_attachments.len() >= MAX_ACTIVE_INBOUND_ATTACHMENTS {
+            let _ = self
+                .send_abort(&meta.uid, AttachmentAbortReason::Busy)
+                .await;
+            self.emit_attachment_failed(&meta.uid, AttachmentAbortReason::Busy);
+            return Ok(());
+        }
+
+        let uid = meta.uid.clone();
+        let mime = meta.mime.clone();
+        let size = meta.size;
+        let chunks = meta.chunks;
+        let capacity = (meta.size as usize).min(1024 * 1024);
+        self.inbound_attachments.insert(
+            uid.clone(),
+            InboundAttachment {
+                meta,
+                buffer: Vec::with_capacity(capacity),
+                next_chunk: 0,
+                last_at: Instant::now(),
+                last_progress_chunk: 0,
+            },
+        );
+        let _ = self.events.send(ConnectionEvent::AttachmentStarted {
+            uid,
+            mime,
+            size,
+            chunks,
+            direction: "inbound".into(),
+            from: self.peer_name.clone().unwrap_or_else(|| "对方".into()),
+        });
+        Ok(())
+    }
+
+    async fn handle_attachment_chunk(&mut self, frame: Frame) -> Result<()> {
+        let plaintext = self.decrypt_incoming(&frame)?;
+        let Ok(chunk) = attachment::parse_attachment_chunk(&plaintext) else {
+            return Ok(());
+        };
+        let uid = chunk.uid.to_string();
+        let index = chunk.index;
+        let data_len = chunk.data.len();
+        if !self.inbound_attachments.contains_key(&uid) {
+            let _ = self.send_abort(&uid, AttachmentAbortReason::Protocol).await;
+            return Ok(());
+        }
+
+        let mut failure = None;
+        let mut progress = None;
+        let mut completed = false;
+        {
+            let inbound = self.inbound_attachments.get_mut(&uid).expect("checked");
+            if index != inbound.next_chunk || inbound.meta.validate_chunk(index, data_len).is_err()
+            {
+                failure = Some(AttachmentAbortReason::Protocol);
+            } else if index == 0 {
+                match attachment::sniff_image_mime(chunk.data) {
+                    Some(mime) => inbound.meta.mime = mime.to_string(),
+                    None => failure = Some(AttachmentAbortReason::UnsupportedType),
+                }
+            }
+            if failure.is_none() {
+                inbound.buffer.extend_from_slice(chunk.data);
+                inbound.next_chunk += 1;
+                inbound.last_at = Instant::now();
+                if inbound.next_chunk == inbound.meta.chunks {
+                    completed = true;
+                } else if inbound.next_chunk - inbound.last_progress_chunk >= 8 {
+                    inbound.last_progress_chunk = inbound.next_chunk;
+                    progress = Some((
+                        ((inbound.next_chunk as u64) * ATTACHMENT_CHUNK_SIZE as u64)
+                            .min(inbound.meta.size),
+                        inbound.meta.size,
+                    ));
+                }
+            }
+        }
+
+        if let Some(reason) = failure {
+            self.inbound_attachments.remove(&uid);
+            let _ = self.send_abort(&uid, reason).await;
+            self.emit_attachment_failed(&uid, reason);
+            return Ok(());
+        }
+        if let Some((transferred, total)) = progress {
+            let _ = self.events.send(ConnectionEvent::AttachmentProgress {
+                uid: uid.clone(),
+                transferred,
+                total,
+            });
+        }
+        if completed {
+            let inbound = self.inbound_attachments.remove(&uid).expect("checked");
+            let valid = inbound.buffer.len() as u64 == inbound.meta.size
+                && attachment::sha256_hex(&inbound.buffer) == inbound.meta.sha256;
+            if !valid {
+                let _ = self
+                    .send_abort(&uid, AttachmentAbortReason::HashMismatch)
+                    .await;
+                self.emit_attachment_failed(&uid, AttachmentAbortReason::HashMismatch);
+            } else {
+                let _ = self.events.send(ConnectionEvent::AttachmentReceived {
+                    uid,
+                    mime: inbound.meta.mime,
+                    size: inbound.meta.size,
+                    width: inbound.meta.width,
+                    height: inbound.meta.height,
+                    bytes: inbound.buffer,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    async fn handle_attachment_abort(&mut self, frame: Frame) -> Result<()> {
+        let plaintext = self.decrypt_incoming(&frame)?;
+        let Ok(abort) = serde_json::from_slice::<AttachmentAbort>(&plaintext) else {
+            return Ok(());
+        };
+        if self
+            .outbound_attachment
+            .as_ref()
+            .is_some_and(|attachment| attachment.meta.uid == abort.uid)
+        {
+            self.outbound_attachment = None;
+            self.emit_attachment_failed(&abort.uid, abort.reason);
+        } else if self.inbound_attachments.remove(&abort.uid).is_some() {
+            self.emit_attachment_failed(&abort.uid, abort.reason);
+        }
+        Ok(())
+    }
+
+    async fn send_abort(&mut self, uid: &str, reason: AttachmentAbortReason) -> Result<()> {
+        if self.keys.is_none() || self.writer.is_none() {
+            return Ok(());
+        }
+        let payload = serde_json::to_vec(&AttachmentAbort {
+            uid: uid.to_string(),
+            reason,
+        })
+        .map_err(|error| Error::Protocol(error.to_string()))?;
+        self.send_encrypted(FrameType::AttachmentAbort, &payload)
+            .await
+    }
+
+    fn emit_attachment_failed(&self, uid: &str, reason: AttachmentAbortReason) {
+        let _ = self.events.send(ConnectionEvent::AttachmentFailed {
+            uid: uid.to_string(),
+            reason: reason.as_str().to_string(),
+        });
+    }
+
+    fn meta_error_reason(meta: &AttachmentMeta) -> AttachmentAbortReason {
+        if meta.size == 0 || meta.size > MAX_ATTACHMENT_SIZE as u64 {
+            AttachmentAbortReason::TooLarge
+        } else if !attachment::is_allowed_image_mime(&meta.mime) {
+            AttachmentAbortReason::UnsupportedType
+        } else {
+            AttachmentAbortReason::Protocol
+        }
     }
 
     fn decrypt_incoming(&mut self, frame: &Frame) -> Result<Vec<u8>> {
@@ -1050,6 +1511,22 @@ impl Actor {
         if self.last_receive.elapsed() > Duration::from_secs(self.options.dead_seconds) {
             return Err(Error::Timeout("connection dead timeout"));
         }
+        if self.rekey.is_none() {
+            let stalled: Vec<String> = self
+                .inbound_attachments
+                .iter()
+                .filter(|(_, attachment)| {
+                    attachment.last_at.elapsed()
+                        > Duration::from_secs(ATTACHMENT_STALL_TIMEOUT_SECS)
+                })
+                .map(|(uid, _)| uid.clone())
+                .collect();
+            for uid in stalled {
+                self.inbound_attachments.remove(&uid);
+                let _ = self.send_abort(&uid, AttachmentAbortReason::Timeout).await;
+                self.emit_attachment_failed(&uid, AttachmentAbortReason::Timeout);
+            }
+        }
         // Ping 没有应答帧，所以保活必须以“本端多久没发”为准，两侧各自独立保活，
         // 不能依赖“多久没收到”，否则持续 ping 的一方会把对方的接收时间不断刷新，
         // 对方永远不需要 ping，而自己最终触发 dead timeout。
@@ -1087,6 +1564,8 @@ impl Actor {
         }
         self.writer = None;
         self.rekey = None;
+        self.outbound_attachment = None;
+        self.inbound_attachments.clear();
         self.keys = None;
         self.previous_recv_keys = None;
         self.recv_counters.clear();

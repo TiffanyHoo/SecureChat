@@ -2,7 +2,7 @@
 
 ## 概述
 
-SChat 用于两台机器之间的秘密通话。Tauri 版采用 **React + TypeScript** 界面、**Tauri 2** 桌面壳和独立 **Rust Core**，保持既有 v1 线路协议不变，可与旧 WinUI/.NET 客户端互通。
+SChat 用于两台机器之间的秘密通话。Tauri 版采用 **React + TypeScript** 界面、**Tauri 2** 桌面壳和独立 **Rust Core**。线路协议为 **v2**，不兼容 v1 客户端；v1 对端会在 Hello 阶段被拒绝。
 
 - **传输**：TCP 直连全双工；创建方监听，加入方通过房间码连接。
 - **加密**：P-256 ECDH 临时密钥 + PSK 认证 + HKDF-SHA256 + AES-256-GCM，并定期轮换密钥。
@@ -22,8 +22,9 @@ SChat 用于两台机器之间的秘密通话。Tauri 版采用 **React + TypeSc
 
 - 头部 9 字节，`total_len` 包含头部；载荷上限 1 MiB。
 - reader 必须完整读取头部和载荷，正确处理 TCP 半包与粘包。
-- 帧类型：`1=Hello`、`2=Confirm`、`3=Data`、`4=Profile`、`5=Rekey`、`6=Ping`、`7=Bye`、`8=RekeyRequest`、`9=Over`。
-- Data、Profile、Ping、Rekey、RekeyRequest 和 Over 在建立会话后使用对应纪元密钥保护；Hello/Confirm 用于握手，Bye 用于尽力通知断开。
+- 帧类型：`1=Hello`、`2=Confirm`、`3=Data`、`4=Profile`、`5=Rekey`、`6=Ping`、`7=Bye`、`8=RekeyRequest`、`9=Over`、`10=Reaction`、`11=AttachmentMeta`、`12=AttachmentChunk`、`13=AttachmentAbort`。
+- Data、Profile、Ping、Rekey、RekeyRequest、Over、Reaction 和三种 Attachment 帧在建立会话后使用对应纪元密钥保护；Hello/Confirm 用于握手，Bye 用于尽力通知断开。
+- 协议版本为 2；Hello 的版本字节和 HKDF info（`SecureChat/v2/epoch{n}`）一起切换，不兼容 v1。
 
 ### 房间码
 
@@ -52,7 +53,7 @@ A（连接方）                                      B（监听方）
   HKDF-SHA256(
     ikm = Z ‖ UTF8(pskText),
     salt = transcript,
-    info = "SecureChat/v1/epoch0",
+    info = "SecureChat/v2/epoch0",
     length = 96
   )
   │ Confirm: mac(32B) ‖ tiebreak(8B)                         │
@@ -77,7 +78,11 @@ A（连接方）                                      B（监听方）
 - AAD：`type(1B) ‖ epoch(4B) ‖ counter(4B) ‖ plainLen(4B)`，共 13 字节。
 - 接收端按 epoch 保存最后接收计数器，要求严格递增；重复、乱序或篡改都会关闭连接。
 - 密钥指纹为 `SHA256(keyA2B ‖ keyB2A)` 前 8 字节的小写十六进制，供双方人工比对。
-- 加密 JSON 字段保持：聊天 `{content: "..."}`、显示名 `{name: "..."}`、OVER `{kind: "..."}`。
+- 加密 JSON 字段保持：聊天 `{content: "..."}`、显示名 `{name: "..."}`、OVER `{kind: "..."}`、回应 `{uid, reaction}`。
+- 图片消息不使用 Data 文本帧，而是 `AttachmentMeta` 创建消息、`AttachmentChunk` 传输分片、`AttachmentAbort` 终止；`uid` 同时作为传输 ID。
+- 单图上限 20 MiB，分片 64 KiB，最多 320 片；分片载荷为 `[1B uidLen][uid][4B index BE][data]`，整帧最大约 65,634 字节，仍低于 1 MiB。
+- 接收端增量拼接、校验每片长度与序号、首片嗅探图片魔数并以嗅探结果修正 MIME、完成时校验整图 SHA-256；附件层错误只终止当前传输，不关闭会话。发送端也以文件魔数而不是扩展名决定 MIME，避免“改扩展名的图片”失败。
+- 图片只保存在内存：Rust 侧重组缓冲和桥接层临时存储，前端使用 Blob URL；会话结束、OVER 完成或断开时全部释放，不写磁盘。
 
 ### 密钥轮换（Rekey）
 
@@ -91,7 +96,8 @@ A（连接方）                                      B（监听方）
 SHA256(oldTranscript ‖ pubLow ‖ nonceLow ‖ pubHigh ‖ nonceHigh)
 ```
 
-- 新 HKDF info 为 `SecureChat/v1/epoch{n}`；双向密钥、nonce 基值和计数器随纪元更新。
+- 新 HKDF info 为 `SecureChat/v2/epoch{n}`；双向密钥、nonce 基值和计数器随纪元更新。
+- 图片传输期间换钥正常进行；发送端在换钥进行中暂停发送新分片，换钥完成后继续，接收端按当前/上一纪元解密在途分片。
 - 切换时保留上一接收纪元一轮，允许轮换边界处的在途旧帧解密。
 - 发送顺序、密钥切换和计数器由同一 Actor 串行化；不得持锁跨网络 `await`。
 - Ping 每 25 秒按需发送，90 秒没有任何收包判定连接死亡；断开时尽力发送 Bye。
@@ -144,8 +150,8 @@ SecureChat/
 
 1. `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`。
 2. `pnpm test` 与 `pnpm build`。
-3. Rust 与旧 .NET 客户端双角色互操作：双方分别创建/加入，验证双向消息和双方发起 Rekey。
-4. 两个 Rust 实例验证聊天、自动/手动/同时 Rekey、OVER、异常断开和防重放。
+3. 两个 Rust 实例验证聊天、图片发送/接收、自动/手动/同时 Rekey、OVER、异常断开和防重放。
+4. 图片专项验证：20 MiB 边界、超限拒绝、分片取消、断线清理、会话结束内存释放，以及 Blob 图片显示。
 5. `pnpm tauri build` 构建 Windows NSIS 安装包并安装验证，确认托盘、后台通知、取消监听和窗口最小尺寸。
 
 ## 部署与边界

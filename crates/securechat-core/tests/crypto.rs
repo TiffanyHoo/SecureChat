@@ -61,37 +61,37 @@ fn deterministic_p256_hkdf_transcript_and_confirm_match_independent_vector() {
     let material = derive_material(&shared_a, PSK, &transcript_a, 0).unwrap();
     assert_eq!(
         material.key_a2b,
-        decode_hex("c193adc250c9b6793182e27fdd7ca1ba51175ddd4586ce0c492abecc8e8f16f6")
+        decode_hex("d5b41020fb0e8d3139bdd835bf615906eb79494e454caffcab7f6244ab6790fa")
     );
     assert_eq!(
         material.key_b2a,
-        decode_hex("076260ffef113365ab8054e2e94ae968126b1fe15ddc2547fb1b00ee872d0f9e")
+        decode_hex("31b3f684d2ffb3d0724f66ebde7cd720b5b54db2d7679c97f7836408dd36c683")
     );
     assert_eq!(
         material.confirm_key,
-        decode_hex("402a1322a32781b4b9913da8b4e74d7dd4f562ce3e801444db589ee1c4c641ff")
+        decode_hex("71177048d948f038d9a407133c204480e9f1ce0c68e90d39567d1aeca41fa4a1")
     );
-    assert_eq!(material.nonce_base_a2b, decode_hex("13c96b74c30518a3"));
-    assert_eq!(material.nonce_base_b2a, decode_hex("7b1b3abd63e87b7a"));
+    assert_eq!(material.nonce_base_a2b, decode_hex("d1a139ed7235431d"));
+    assert_eq!(material.nonce_base_b2a, decode_hex("18816f7a6dd87735"));
     let confirm_a = build_confirm_mac(&material.confirm_key, &transcript_a, true);
     let confirm_b = build_confirm_mac(&material.confirm_key, &transcript_a, false);
     assert_eq!(
         confirm_a,
         decode_hex::<CONFIRM_MAC_SIZE>(
-            "1645c4158001245d2899b3a2678dcc46fa8f376c01409b2c6e61ac45bcba366d"
+            "4376b791ffa6a06101cd197f59a482f135f838705f00f2afb5f14940e077394b"
         )
     );
     assert_eq!(
         confirm_b,
         decode_hex::<CONFIRM_MAC_SIZE>(
-            "2639570965acbca05fad3ae053a862884466f721047f9b1e27af0d3c308cbed6"
+            "503ecd902b316a98ad6ef7844e16c646191e49639b048bba07e2d4f11626201e"
         )
     );
     verify_confirm_mac(&material.confirm_key, &transcript_a, false, &confirm_b).unwrap();
     assert!(verify_confirm_mac(&material.confirm_key, &transcript_a, true, &confirm_b).is_err());
 
     let keys = SessionKeys::new(material, 0, transcript_a, true, [1; 8], [2; 8]);
-    assert_eq!(keys.fingerprint(), "a7fb5129169d0309");
+    assert_eq!(keys.fingerprint(), "44e41ac73480c89d");
     assert!(keys.i_am_low_tiebreak());
 }
 
@@ -112,7 +112,7 @@ fn deterministic_aes_gcm_matches_counter_aad_and_tag_vector() {
 fn hello_payload_preserves_spki_and_nonce_and_rejects_bad_lengths() {
     let key = EphemeralKey::from_secret_bytes(&secret(1), [9; 16]).unwrap();
     let payload = key.hello_payload().unwrap();
-    assert_eq!(payload[0], 1);
+    assert_eq!(payload[0], 2);
     assert_eq!(
         u16::from_be_bytes([payload[1], payload[2]]) as usize,
         key.public_spki().len()
@@ -122,7 +122,7 @@ fn hello_payload_preserves_spki_and_nonce_and_rejects_bad_lengths() {
     assert_eq!(parsed.nonce, [9; 16]);
     assert!(parse_hello_payload(&payload[..payload.len() - 1]).is_err());
     let mut wrong_version = payload.clone();
-    wrong_version[0] = 2;
+    wrong_version[0] = 1;
     assert!(parse_hello_payload(&wrong_version).is_err());
     let mut wrong_public_length = payload;
     wrong_public_length[2] += 1;

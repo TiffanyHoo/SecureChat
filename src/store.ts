@@ -7,6 +7,25 @@ export type ReactionKey = 'like' | 'heart' | 'copythat';
 
 export const REACTION_KEYS: ReactionKey[] = ['like', 'heart', 'copythat'];
 
+export type AttachmentStatus =
+  | 'sending'
+  | 'receiving'
+  | 'ready'
+  | 'failed'
+  | 'cancelled';
+
+export interface Attachment {
+  id: string;
+  mime: string;
+  size: number;
+  width?: number;
+  height?: number;
+  url?: string;
+  status: AttachmentStatus;
+  progress: number;
+  error?: string;
+}
+
 export interface MessageReaction {
   reaction: string;
   self: boolean;
@@ -20,6 +39,7 @@ export interface ChatMessage {
   sentAtUnixMs?: number;
   uid?: string;
   reactions?: MessageReaction[];
+  attachment?: Attachment;
 }
 
 export interface SessionState {
@@ -67,6 +87,21 @@ export type SessionAction =
   | { type: 'event'; event: SessionEvent }
   | { type: 'snapshot'; snapshot: SessionSnapshot }
   | { type: 'local-message'; sender: string; content: string; uid: string }
+  | {
+      type: 'local-image';
+      sender: string;
+      uid: string;
+      mime: string;
+      size: number;
+      width?: number;
+      height?: number;
+      url: string;
+    }
+  | { type: 'attachment-progress'; uid: string; transferred: number; total: number }
+  | { type: 'attachment-sent'; uid: string }
+  | { type: 'attachment-hydrated'; uid: string; url: string; mime: string; width?: number; height?: number }
+  | { type: 'attachment-failed'; uid: string; reason: string }
+  | { type: 'attachment-cancelled'; uid: string }
   | { type: 'command-error'; message: string; status?: string }
   | { type: 'over-requested' }
   | { type: 'over-cancelled' }
@@ -92,6 +127,17 @@ const toggleReaction = (messages: ChatMessage[], uid: string, reaction: string, 
           : [...reactions, { reaction, self }],
     };
   });
+
+const updateAttachment = (
+  messages: ChatMessage[],
+  uid: string,
+  update: Partial<Attachment>,
+): ChatMessage[] =>
+  messages.map((message) =>
+    message.uid === uid && message.attachment
+      ? { ...message, attachment: { ...message.attachment, ...update } }
+      : message,
+  );
 
 const withSystem = (state: SessionState, content: string): SessionState => {
   const localSeq = state.localSeq + 1;
@@ -214,6 +260,76 @@ const applyEvent = (state: SessionState, event: SessionEvent): SessionState => {
         case 'accept':
           return current;
       }
+    case 'attachment-started': {
+      const { uid, mime, size, direction, from } = event.payload;
+      const existing = current.messages.some((message) => message.uid === uid);
+      if (existing) {
+        return {
+          ...current,
+          messages: updateAttachment(current.messages, uid, { mime, size }),
+        };
+      }
+      if (direction !== 'inbound') return current;
+      return {
+        ...current,
+        messages: [
+          ...current.messages,
+          {
+            id: `remote-${event.sessionId}-${event.seq}`,
+            kind: 'theirs',
+            sender: from,
+            content: '',
+            sentAtUnixMs: Date.now(),
+            uid,
+            attachment: {
+              id: uid,
+              mime,
+              size,
+              status: 'receiving',
+              progress: 0,
+            },
+          },
+        ],
+      };
+    }
+    case 'attachment-progress': {
+      const { uid, transferred, total } = event.payload;
+      const progress = total > 0 ? Math.min(1, Math.max(0, transferred / total)) : 0;
+      return {
+        ...current,
+        messages: updateAttachment(current.messages, uid, { progress }),
+      };
+    }
+    case 'attachment-sent':
+      return {
+        ...current,
+        messages: updateAttachment(current.messages, event.payload.uid, {
+          status: 'ready',
+          progress: 1,
+        }),
+      };
+    case 'attachment-ready': {
+      const { uid, mime, size, width, height } = event.payload;
+      return {
+        ...current,
+        messages: updateAttachment(current.messages, uid, {
+          mime,
+          size,
+          width,
+          height,
+          status: 'receiving',
+          progress: 1,
+        }),
+      };
+    }
+    case 'attachment-failed':
+      return {
+        ...current,
+        messages: updateAttachment(current.messages, event.payload.uid, {
+          status: 'failed',
+          error: event.payload.reason,
+        }),
+      };
     case 'disconnected':
       return withSystem(
         {
@@ -266,6 +382,79 @@ export function sessionReducer(state: SessionState, action: SessionAction): Sess
         ],
       };
     }
+    case 'local-image': {
+      const localSeq = state.localSeq + 1;
+      return {
+        ...state,
+        localSeq,
+        messages: [
+          ...state.messages,
+          {
+            id: `local-${state.sessionId ?? 0}-${localSeq}`,
+            kind: 'mine',
+            sender: action.sender,
+            content: '',
+            sentAtUnixMs: Date.now(),
+            uid: action.uid,
+            attachment: {
+              id: action.uid,
+              mime: action.mime,
+              size: action.size,
+              width: action.width,
+              height: action.height,
+              url: action.url,
+              status: 'sending',
+              progress: 0,
+            },
+          },
+        ],
+      };
+    }
+    case 'attachment-progress': {
+      const progress =
+        action.total > 0 ? Math.min(1, Math.max(0, action.transferred / action.total)) : 0;
+      return {
+        ...state,
+        messages: updateAttachment(state.messages, action.uid, { progress }),
+      };
+    }
+    case 'attachment-sent':
+      return {
+        ...state,
+        messages: updateAttachment(state.messages, action.uid, {
+          status: 'ready',
+          progress: 1,
+        }),
+      };
+    case 'attachment-hydrated':
+      return {
+        ...state,
+        messages: updateAttachment(state.messages, action.uid, {
+          url: action.url,
+          mime: action.mime,
+          width: action.width,
+          height: action.height,
+          status: 'ready',
+          progress: 1,
+          error: undefined,
+        }),
+      };
+    case 'attachment-failed':
+      return {
+        ...state,
+        messages: updateAttachment(state.messages, action.uid, {
+          status: 'failed',
+          error: action.reason,
+        }),
+      };
+    case 'attachment-cancelled':
+      return {
+        ...state,
+        messages: updateAttachment(state.messages, action.uid, {
+          status: 'cancelled',
+          error: '已取消',
+        }),
+      };
     case 'toggle-reaction':
       return {
         ...state,

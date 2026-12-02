@@ -117,6 +117,107 @@ describe('sessionReducer', () => {
     expect(cancelled.messages.some((message) => message.kind === 'over-card')).toBe(false);
   });
 
+  it('图片消息从发送进度到完成', () => {
+    const state: SessionState = { ...started(), connectionState: 'established' };
+    const local = sessionReducer(state, {
+      type: 'local-image',
+      sender: '我',
+      uid: 'img-1',
+      mime: 'image/png',
+      size: 1000,
+      url: 'blob:local',
+    });
+    expect(local.messages.at(-1)?.attachment?.status).toBe('sending');
+    expect(local.messages.at(-1)?.attachment?.progress).toBe(0);
+
+    const progress = sessionReducer(local, {
+      type: 'attachment-progress',
+      uid: 'img-1',
+      transferred: 500,
+      total: 1000,
+    });
+    expect(progress.messages.at(-1)?.attachment?.progress).toBe(0.5);
+
+    const sent = sessionReducer(progress, { type: 'attachment-sent', uid: 'img-1' });
+    expect(sent.messages.at(-1)?.attachment).toMatchObject({
+      status: 'ready',
+      progress: 1,
+      url: 'blob:local',
+    });
+  });
+
+  it('接收图片先建占位，hydrated 后写入 Blob URL', () => {
+    const state: SessionState = { ...started(), connectionState: 'established' };
+    const startedEvent = sessionReducer(state, {
+      type: 'event',
+      event: event(1, 'attachment-started', {
+        uid: 'img-2',
+        mime: 'image/jpeg',
+        size: 2048,
+        chunks: 1,
+        direction: 'inbound',
+        from: '对方',
+      } as never),
+    });
+    expect(startedEvent.messages.at(-1)?.attachment).toMatchObject({
+      status: 'receiving',
+      progress: 0,
+    });
+
+    const ready = sessionReducer(startedEvent, {
+      type: 'event',
+      event: event(2, 'attachment-ready', {
+        uid: 'img-2',
+        mime: 'image/jpeg',
+        size: 2048,
+        width: 640,
+        height: 480,
+      } as never),
+    });
+    expect(ready.messages.at(-1)?.attachment).toMatchObject({
+      status: 'receiving',
+      progress: 1,
+      width: 640,
+      height: 480,
+    });
+
+    const hydrated = sessionReducer(ready, {
+      type: 'attachment-hydrated',
+      uid: 'img-2',
+      url: 'blob:remote',
+      mime: 'image/jpeg',
+      width: 640,
+      height: 480,
+    });
+    expect(hydrated.messages.at(-1)?.attachment).toMatchObject({
+      status: 'ready',
+      url: 'blob:remote',
+    });
+  });
+
+  it('图片失败与取消状态可更新', () => {
+    const state: SessionState = { ...started(), connectionState: 'established' };
+    const local = sessionReducer(state, {
+      type: 'local-image',
+      sender: '我',
+      uid: 'img-3',
+      mime: 'image/png',
+      size: 100,
+      url: 'blob:local',
+    });
+    const failed = sessionReducer(local, {
+      type: 'event',
+      event: event(1, 'attachment-failed', { uid: 'img-3', reason: 'too-large' } as never),
+    });
+    expect(failed.messages.at(-1)?.attachment).toMatchObject({
+      status: 'failed',
+      error: 'too-large',
+    });
+
+    const cancelled = sessionReducer(local, { type: 'attachment-cancelled', uid: 'img-3' });
+    expect(cancelled.messages.at(-1)?.attachment?.status).toBe('cancelled');
+  });
+
   it('新会话清空消息、房间码和 OVER 状态', () => {
     const state: SessionState = {
       ...started(),

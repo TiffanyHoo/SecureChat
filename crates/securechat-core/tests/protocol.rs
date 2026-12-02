@@ -14,7 +14,7 @@ use securechat_core::{
 use tokio::io::{duplex, AsyncWriteExt};
 
 #[test]
-fn frame_header_is_exact_v1_big_endian() {
+fn frame_header_is_exact_big_endian() {
     let frame = Frame::new(FrameType::Data, 0x0102_0304, vec![0xaa, 0xbb]).unwrap();
     let expected = vec![0, 0, 0, 11, 3, 1, 2, 3, 4, 0xaa, 0xbb];
     assert_eq!(frame.encode().unwrap(), expected);
@@ -67,7 +67,7 @@ fn invalid_frames_are_rejected() {
         bytes[4] = FrameType::Data as u8;
         assert!(matches!(decode_frame(&bytes), Err(Error::InvalidFrame(_))));
     }
-    for frame_type in [0_u8, 11, 255] {
+    for frame_type in [0_u8, 14, 255] {
         let mut bytes = vec![0_u8; HEADER_SIZE];
         bytes[..4].copy_from_slice(&(HEADER_SIZE as u32).to_be_bytes());
         bytes[4] = frame_type;

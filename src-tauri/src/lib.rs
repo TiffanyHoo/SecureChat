@@ -1,3 +1,4 @@
+mod attachment_store;
 mod bridge;
 mod commands;
 mod desktop;
@@ -16,6 +17,9 @@ pub fn run() {
             commands::get_snapshot,
             commands::disconnect,
             commands::send_message,
+            commands::send_image,
+            commands::cancel_image,
+            commands::get_attachment,
             commands::send_reaction,
             commands::rekey_now,
             commands::send_over,

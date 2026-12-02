@@ -1,3 +1,4 @@
+pub mod attachment;
 mod connection;
 pub mod crypto;
 mod error;

@@ -12,7 +12,7 @@ use zeroize::{Zeroize, Zeroizing};
 use crate::protocol::FrameType;
 use crate::{Error, Result};
 
-pub const PROTOCOL_VERSION: u8 = 1;
+pub const PROTOCOL_VERSION: u8 = 2;
 pub const NONCE_SIZE: usize = 16;
 pub const TIEBREAK_SIZE: usize = 8;
 pub const CONFIRM_MAC_SIZE: usize = 32;
@@ -131,7 +131,7 @@ pub fn build_transcript(
 }
 
 pub fn info_for(epoch: u32) -> Vec<u8> {
-    format!("SecureChat/v1/epoch{epoch}").into_bytes()
+    format!("SecureChat/v2/epoch{epoch}").into_bytes()
 }
 
 pub struct DerivedMaterial {

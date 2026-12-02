@@ -25,6 +25,8 @@ export default function App() {
     joinRoom,
     disconnect,
     sendMessage,
+    sendImage,
+    cancelImage,
     sendReaction,
     rekeyNow,
     requestOver,
@@ -41,6 +43,8 @@ export default function App() {
   const connected = isConnected(session);
   const busy = isBusy(session);
   const inChat = connected || busy;
+  const sendingImage = session.messages.some((message) => message.attachment?.status === 'sending');
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const changeConfig = (field: keyof ConnectionConfig, value: string) => {
     setConfig((current) => ({ ...current, [field]: value }));
     // 面板中修改显示名时同步持久化，保证下次启动使用最新名称
@@ -80,6 +84,25 @@ export default function App() {
     copyFlashTimer.current = window.setTimeout(() => setCopiedFlash(false), 1600);
   };
 
+  const handleImageFile = (file: File | undefined) => {
+    if (!file || !connected || sendingImage) return;
+    void sendImage(config.displayName.trim(), file);
+  };
+
+  useEffect(() => {
+    if (!connected || sendingImage) return;
+    const onPaste = (event: ClipboardEvent) => {
+      const file = Array.from(event.clipboardData?.files ?? []).find((entry) =>
+        entry.type.startsWith('image/'),
+      );
+      if (!file) return;
+      event.preventDefault();
+      void sendImage(config.displayName.trim(), file);
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  }, [connected, sendingImage, config.displayName, sendImage]);
+
   if (needsNameSetup) {
     return <NameSetup onSave={saveNameFromSetup} />;
   }
@@ -109,6 +132,11 @@ export default function App() {
       animate={{ opacity: 1, y: 0 }}
       transition={springEnter}
       className="grid h-dvh w-full grid-rows-[auto_minmax(0,1fr)_auto_auto] bg-bg font-sans text-ink"
+      onDragOver={(event) => event.preventDefault()}
+      onDrop={(event) => {
+        event.preventDefault();
+        handleImageFile(event.dataTransfer.files[0]);
+      }}
     >
       <h1 className="sr-only">SChat</h1>
       <header className="z-10 flex items-center justify-between gap-3 border-b border-line bg-surface/90 px-4 py-2.5 backdrop-blur">
@@ -188,9 +216,41 @@ export default function App() {
         messages={session.messages}
         onRespondOver={(accept) => void respondOver(accept)}
         onToggleReaction={(uid, reaction) => void sendReaction(uid, reaction)}
+        onCancelImage={(uid) => void cancelImage(uid)}
       />
 
       <form className="flex gap-2 border-t border-line bg-surface px-3 py-2.5" onSubmit={submitMessage} aria-label="发送消息">
+        <button
+          type="button"
+          className={`${buttonSecondary} px-3`}
+          onClick={() => fileInputRef.current?.click()}
+          disabled={!connected || sendingImage}
+          aria-label="发送图片"
+          title={sendingImage ? '上一张图片还在发送' : '发送图片'}
+        >
+          <svg
+            viewBox="0 0 24 24"
+            aria-hidden="true"
+            className="size-4"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          >
+            <path d="M21.44 11.05 12.25 20.24a6 6 0 0 1-8.49-8.49l9.2-9.19a4 4 0 0 1 5.65 5.66l-9.2 9.19a2 2 0 0 1-2.82-2.83l8.49-8.48" />
+          </svg>
+        </button>
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="image/png,image/jpeg,image/gif,image/webp"
+          className="sr-only"
+          onChange={(event) => {
+            handleImageFile(event.currentTarget.files?.[0]);
+            event.currentTarget.value = '';
+          }}
+        />
         <label htmlFor="message-input" className="sr-only">
           消息内容
         </label>

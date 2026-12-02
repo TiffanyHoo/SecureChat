@@ -12,11 +12,14 @@ import { writeText } from '@tauri-apps/plugin-clipboard-manager';
 import { buttonOver, buttonSecondary } from '../ui/ui';
 import { emojiMaxScale, chipExit, emojiPulse, springEnter, springPop } from '../ui/motion';
 import type { ChatMessage, ReactionKey } from '../store';
+import { ImageMessage } from './ImageMessage';
+import { ImageViewer } from './ImageViewer';
 
 interface MessageListProps {
   messages: ChatMessage[];
   onRespondOver: (accept: boolean) => void;
   onToggleReaction: (uid: string, reaction: ReactionKey) => void;
+  onCancelImage?: (uid: string) => void;
 }
 
 const REACTION_EMOJI: Record<ReactionKey, string> = {
@@ -101,7 +104,10 @@ function ReactionPanel({ message, referenceElement, onClose, onReaction }: React
             className="z-50 flex origin-top-left gap-0.5 rounded-full border border-line bg-surface p-0.5 shadow-lg"
             {...getFloatingProps()}
           >
-            {REACTION_ORDER.map((reaction) => {
+            {(message.attachment
+              ? REACTION_ORDER.filter((reaction) => reaction !== 'copythat')
+              : REACTION_ORDER
+            ).map((reaction) => {
               const active = hasSelfReaction(message, reaction);
               return (
                 <button
@@ -202,12 +208,18 @@ function ReactionChips({ message, mine }: { message: ChatMessage; mine: boolean 
   );
 }
 
-export function MessageList({ messages, onRespondOver, onToggleReaction }: MessageListProps) {
+export function MessageList({
+  messages,
+  onRespondOver,
+  onToggleReaction,
+  onCancelImage,
+}: MessageListProps) {
   const listRef = useRef<HTMLOListElement>(null);
   const bubbleRefs = useRef(new Map<string, HTMLDivElement>());
   const stickToBottom = useRef(true);
   const [stamped, setStamped] = useState<string[]>([]);
   const [activeReactionId, setActiveReactionId] = useState<string | null>(null);
+  const [viewerUrl, setViewerUrl] = useState<string | null>(null);
   // 记录上一帧每条消息的 copythat 状态：新增时触发印章（本地/远端一致），取消不触发
   const copythatState = useRef(new Map<string, boolean>());
   const activeReactionMessage =
@@ -263,6 +275,11 @@ export function MessageList({ messages, onRespondOver, onToggleReaction }: Messa
     else if (message.uid) onToggleReaction(message.uid, reaction);
     setActiveReactionId(null);
     bubbleRefs.current.get(message.id)?.focus();
+  };
+
+  const followBottom = () => {
+    const list = listRef.current;
+    if (list && stickToBottom.current) list.scrollTop = list.scrollHeight;
   };
 
   return (
@@ -343,7 +360,13 @@ export function MessageList({ messages, onRespondOver, onToggleReaction }: Messa
               }}
               tabIndex={!mine && message.uid ? 0 : undefined}
               role={!mine && message.uid ? 'group' : undefined}
-              aria-label={!mine && message.uid ? `消息：${message.content}` : undefined}
+              aria-label={
+                !mine && message.uid
+                  ? message.attachment
+                    ? '消息：图片'
+                    : `消息：${message.content}`
+                  : undefined
+              }
               aria-keyshortcuts={!mine && message.uid ? 'Shift+F10' : undefined}
               aria-expanded={!mine && message.uid ? activeReactionId === message.id : undefined}
               aria-controls={activeReactionId === message.id ? 'message-reaction-panel' : undefined}
@@ -360,15 +383,25 @@ export function MessageList({ messages, onRespondOver, onToggleReaction }: Messa
               }}
               className="relative inline-flex max-w-[min(23rem,80%)] rounded-2xl focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
             >
-              <div
-                className={`px-3 py-2 text-sm leading-relaxed whitespace-pre-wrap select-text shadow-sm [overflow-wrap:anywhere] ${
-                  mine
-                    ? 'rounded-2xl rounded-tr-sm bg-gradient-to-br from-accent to-accent-strong text-white'
-                    : 'rounded-2xl rounded-tl-sm border border-line bg-surface text-ink'
-                }`}
-              >
-                {message.content}
-              </div>
+              {message.attachment ? (
+                <ImageMessage
+                  message={message}
+                  mine={mine}
+                  onOpen={setViewerUrl}
+                  onCancel={onCancelImage ?? (() => {})}
+                  onLoad={followBottom}
+                />
+              ) : (
+                <div
+                  className={`px-3 py-2 text-sm leading-relaxed whitespace-pre-wrap select-text shadow-sm [overflow-wrap:anywhere] ${
+                    mine
+                      ? 'rounded-2xl rounded-tr-sm bg-gradient-to-br from-accent to-accent-strong text-white'
+                      : 'rounded-2xl rounded-tl-sm border border-line bg-surface text-ink'
+                  }`}
+                >
+                  {message.content}
+                </div>
+              )}
               {!isGroupStart && (
                 <time
                   dateTime={new Date(sentAt).toISOString()}
@@ -411,6 +444,7 @@ export function MessageList({ messages, onRespondOver, onToggleReaction }: Messa
         onClose={() => setActiveReactionId(null)}
         onReaction={handleReaction}
       />
+      <ImageViewer url={viewerUrl} onClose={() => setViewerUrl(null)} />
     </>
   );
 }

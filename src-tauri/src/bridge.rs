@@ -6,6 +6,7 @@ use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter};
 use tokio::sync::mpsc;
 
+use crate::attachment_store::{AttachmentStore, StoredAttachment};
 use crate::{commands::EventState, desktop};
 
 #[derive(Debug, Clone, Serialize)]
@@ -21,6 +22,7 @@ pub fn spawn(
     app: AppHandle,
     session_id: u64,
     events: Arc<EventState>,
+    attachments: Arc<AttachmentStore>,
     mut receiver: mpsc::UnboundedReceiver<ConnectionEvent>,
 ) {
     tauri::async_runtime::spawn(async move {
@@ -32,10 +34,14 @@ pub fn spawn(
                     .lock()
                     .unwrap_or_else(|error| error.into_inner()) = status;
             }
-            if let ConnectionEvent::Message { ref from, .. } = event {
-                desktop::notify_incoming(&app, from);
+            match &event {
+                ConnectionEvent::Message { from, .. } => desktop::notify_incoming(&app, from),
+                ConnectionEvent::AttachmentStarted {
+                    direction, from, ..
+                } if direction == "inbound" => desktop::notify_incoming(&app, from),
+                _ => {}
             }
-            let (kind, payload) = convert(event);
+            let (kind, payload) = convert(event, &attachments);
             let _ = app.emit(
                 "session-event",
                 SessionEvent {
@@ -46,6 +52,7 @@ pub fn spawn(
                 },
             );
         }
+        attachments.clear();
     });
 }
 
@@ -62,7 +69,7 @@ fn status_for(event: &ConnectionEvent) -> Option<String> {
     }
 }
 
-fn convert(event: ConnectionEvent) -> (&'static str, Value) {
+fn convert(event: ConnectionEvent, attachments: &AttachmentStore) -> (&'static str, Value) {
     match event {
         ConnectionEvent::Listening { .. } => (
             "state",
@@ -128,6 +135,60 @@ fn convert(event: ConnectionEvent) -> (&'static str, Value) {
         ConnectionEvent::Reaction { uid, reaction } => {
             ("reaction", json!({ "uid": uid, "reaction": reaction }))
         }
+        ConnectionEvent::AttachmentStarted {
+            uid,
+            mime,
+            size,
+            chunks,
+            direction,
+            from,
+        } => (
+            "attachment-started",
+            json!({
+                "uid": uid,
+                "mime": mime,
+                "size": size,
+                "chunks": chunks,
+                "direction": direction,
+                "from": from,
+            }),
+        ),
+        ConnectionEvent::AttachmentProgress {
+            uid,
+            transferred,
+            total,
+        } => (
+            "attachment-progress",
+            json!({
+                "uid": uid,
+                "transferred": transferred,
+                "total": total,
+            }),
+        ),
+        ConnectionEvent::AttachmentSent { uid } => ("attachment-sent", json!({ "uid": uid })),
+        ConnectionEvent::AttachmentReceived {
+            uid,
+            mime,
+            size,
+            width,
+            height,
+            bytes,
+        } => {
+            attachments.insert(uid.clone(), StoredAttachment { bytes });
+            (
+                "attachment-ready",
+                json!({
+                    "uid": uid,
+                    "mime": mime,
+                    "size": size,
+                    "width": width,
+                    "height": height,
+                }),
+            )
+        }
+        ConnectionEvent::AttachmentFailed { uid, reason } => {
+            ("attachment-failed", json!({ "uid": uid, "reason": reason }))
+        }
         ConnectionEvent::Disconnected { reason } => ("disconnected", json!({ "reason": reason })),
     }
 }
@@ -152,15 +213,22 @@ fn state_payload(
 mod tests {
     use super::*;
 
+    fn store() -> AttachmentStore {
+        AttachmentStore::default()
+    }
+
     #[test]
     fn message_event_does_not_change_shape_or_include_epoch() {
-        let (kind, payload) = convert(ConnectionEvent::Message {
-            uid: "uid-1".into(),
-            from: "peer".into(),
-            content: "secret".into(),
-            timestamp_unix_ms: 42,
-            epoch: 3,
-        });
+        let (kind, payload) = convert(
+            ConnectionEvent::Message {
+                uid: "uid-1".into(),
+                from: "peer".into(),
+                content: "secret".into(),
+                timestamp_unix_ms: 42,
+                epoch: 3,
+            },
+            &store(),
+        );
         assert_eq!(kind, "message");
         assert_eq!(
             payload,
@@ -170,10 +238,36 @@ mod tests {
 
     #[test]
     fn over_event_preserves_v1_kind() {
-        let (kind, payload) = convert(ConnectionEvent::Over {
-            kind: "request".into(),
-        });
+        let (kind, payload) = convert(
+            ConnectionEvent::Over {
+                kind: "request".into(),
+            },
+            &store(),
+        );
         assert_eq!(kind, "over");
         assert_eq!(payload, json!({"kind": "request"}));
+    }
+
+    #[test]
+    fn attachment_received_is_stored_and_metadata_is_emitted() {
+        let store = store();
+        let (kind, payload) = convert(
+            ConnectionEvent::AttachmentReceived {
+                uid: "img-1".into(),
+                mime: "image/png".into(),
+                size: 3,
+                width: 1,
+                height: 2,
+                bytes: vec![1, 2, 3],
+            },
+            &store,
+        );
+        assert_eq!(kind, "attachment-ready");
+        assert_eq!(
+            payload,
+            json!({"uid": "img-1", "mime": "image/png", "size": 3, "width": 1, "height": 2})
+        );
+        assert_eq!(store.take("img-1").unwrap().bytes, vec![1, 2, 3]);
+        assert!(store.take("img-1").is_none());
     }
 }

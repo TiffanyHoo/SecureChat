@@ -165,6 +165,26 @@ async fn next_over(events: &mut mpsc::UnboundedReceiver<ConnectionEvent>) -> Str
     .expect("OVER timeout")
 }
 
+async fn next_attachment(
+    events: &mut mpsc::UnboundedReceiver<ConnectionEvent>,
+) -> (String, String, Vec<u8>) {
+    timeout(Duration::from_secs(10), async {
+        loop {
+            match events.recv().await.expect("event channel closed") {
+                ConnectionEvent::AttachmentReceived {
+                    uid, mime, bytes, ..
+                } => return (uid, mime, bytes),
+                ConnectionEvent::AttachmentFailed { uid, reason } => {
+                    panic!("attachment {uid} failed: {reason}")
+                }
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("attachment timeout")
+}
+
 async fn next_disconnect(events: &mut mpsc::UnboundedReceiver<ConnectionEvent>) -> String {
     timeout(Duration::from_secs(5), async {
         loop {
@@ -331,6 +351,63 @@ async fn reaction_targets_peer_message_uid() {
         next_reaction(&mut pair.server_events).await,
         ("msg-42".into(), "copythat".into())
     );
+    pair.client.disconnect().await.unwrap();
+    pair.server.disconnect().await.unwrap();
+}
+
+#[tokio::test]
+async fn attachment_chunks_are_encrypted_and_reassembled() {
+    let mut pair = establish_pair().await;
+    let mut bytes = vec![0_u8; 200_000];
+    bytes[..8].copy_from_slice(&[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    for (index, byte) in bytes.iter_mut().enumerate().skip(8) {
+        *byte = (index % 251) as u8;
+    }
+
+    pair.client
+        .send_attachment("image-1", "image/png", 10, 10, bytes.clone())
+        .await
+        .unwrap();
+    let (uid, mime, received) = next_attachment(&mut pair.server_events).await;
+    assert_eq!(uid, "image-1");
+    assert_eq!(mime, "image/png");
+    assert_eq!(received, bytes);
+
+    timeout(Duration::from_secs(5), async {
+        loop {
+            if let ConnectionEvent::AttachmentSent { uid } = pair
+                .client_events
+                .recv()
+                .await
+                .expect("event channel closed")
+            {
+                assert_eq!(uid, "image-1");
+                return;
+            }
+        }
+    })
+    .await
+    .expect("attachment sent event timeout");
+
+    pair.client.disconnect().await.unwrap();
+    pair.server.disconnect().await.unwrap();
+}
+
+#[tokio::test]
+async fn attachment_mime_is_corrected_from_magic_bytes() {
+    let mut pair = establish_pair().await;
+    let mut bytes = vec![0xff, 0xd8, 0xff, 0xe0];
+    bytes.extend((0..10_000).map(|index| (index % 251) as u8));
+
+    pair.client
+        .send_attachment("image-misnamed", "image/png", 0, 0, bytes.clone())
+        .await
+        .unwrap();
+    let (uid, mime, received) = next_attachment(&mut pair.server_events).await;
+    assert_eq!(uid, "image-misnamed");
+    assert_eq!(mime, "image/jpeg");
+    assert_eq!(received, bytes);
+
     pair.client.disconnect().await.unwrap();
     pair.server.disconnect().await.unwrap();
 }

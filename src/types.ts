@@ -41,6 +41,34 @@ export interface MessagePayload {
   sentAtUnixMs: number;
 }
 
+export interface AttachmentStartedPayload {
+  uid: string;
+  mime: string;
+  size: number;
+  chunks: number;
+  direction: 'inbound' | 'outbound';
+  from: string;
+}
+
+export interface AttachmentProgressPayload {
+  uid: string;
+  transferred: number;
+  total: number;
+}
+
+export interface AttachmentReadyPayload {
+  uid: string;
+  mime: string;
+  size: number;
+  width: number;
+  height: number;
+}
+
+export interface AttachmentFailedPayload {
+  uid: string;
+  reason: string;
+}
+
 export interface KeyPayload {
   epoch: number;
   fingerprint: string;
@@ -71,6 +99,11 @@ export type SessionEvent = EventEnvelope &
     | { kind: 'key-rotated'; payload: KeyPayload }
     | { kind: 'over'; payload: { kind: OverKind } }
     | { kind: 'reaction'; payload: { uid: string; reaction: string } }
+    | { kind: 'attachment-started'; payload: AttachmentStartedPayload }
+    | { kind: 'attachment-progress'; payload: AttachmentProgressPayload }
+    | { kind: 'attachment-sent'; payload: { uid: string } }
+    | { kind: 'attachment-ready'; payload: AttachmentReadyPayload }
+    | { kind: 'attachment-failed'; payload: AttachmentFailedPayload }
     | { kind: 'disconnected'; payload: { reason: string } }
   );
 

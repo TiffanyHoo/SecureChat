@@ -173,6 +173,70 @@ describe('MessageList 消息分组', () => {
   });
 });
 
+describe('MessageList 图片消息', () => {
+  const imageMessage: ChatMessage = {
+    ...baseMessage,
+    id: 'img-m1',
+    uid: 'img-uid',
+    content: '',
+    sentAtUnixMs: 1,
+    attachment: {
+      id: 'img-uid',
+      mime: 'image/png',
+      size: 2048,
+      status: 'ready',
+      progress: 1,
+      url: 'blob:image',
+    },
+  };
+
+  it('渲染图片并可打开/关闭全屏预览', async () => {
+    renderList([imageMessage]);
+    expect(screen.getByRole('img', { name: '来自 对方 的图片' })).toHaveAttribute(
+      'src',
+      'blob:image',
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: '查看图片' }));
+    expect(screen.getByRole('dialog', { name: '图片预览' })).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() =>
+      expect(screen.getByRole('dialog', { name: '图片预览' })).toHaveStyle({ opacity: 0 }),
+    );
+  });
+
+  it('发送中的图片显示取消按钮并回调 uid', () => {
+    const onCancelImage = vi.fn();
+    render(
+      <MessageList
+        messages={[
+          {
+            ...imageMessage,
+            kind: 'mine',
+            attachment: { ...imageMessage.attachment!, status: 'sending', progress: 0.3 },
+          },
+        ]}
+        onRespondOver={() => {}}
+        onToggleReaction={() => {}}
+        onCancelImage={onCancelImage}
+      />,
+    );
+
+    expect(screen.getByText(/发送中/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    expect(onCancelImage).toHaveBeenCalledWith('img-uid');
+  });
+
+  it('图片消息的回应面板不提供 COPY THAT', () => {
+    renderList([imageMessage]);
+    fireEvent.contextMenu(screen.getByRole('group', { name: '消息：图片' }));
+
+    expect(screen.getByRole('button', { name: '回应：赞' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '回应：Copy that' })).not.toBeInTheDocument();
+  });
+});
+
 describe('MessageList 右键回应面板', () => {
   it('默认不显示，右键对方消息后打开并显示完整回应选项', () => {
     renderList([baseMessage]);
