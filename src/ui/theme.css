@@ -39,7 +39,7 @@
 
 /* Tailwind 主题令牌映射（inline：直接引用上面的运行时变量） */
 @theme inline {
-  --font-sans: 'Segoe UI Variable', 'Segoe UI', 'Microsoft YaHei UI', system-ui, sans-serif;
+  --font-sans: 'Segoe UI Variable', 'Segoe UI', 'Segoe UI Emoji', 'Microsoft YaHei UI', system-ui, sans-serif;
   --font-mono: Consolas, 'Cascadia Mono', monospace;
 
   --color-bg: var(--sc-bg);
