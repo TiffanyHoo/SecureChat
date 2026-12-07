@@ -18,6 +18,7 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
       should_release: ${{ steps.version.outputs.should_release }}
+      notes: ${{ steps.notes.outputs.body }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -36,6 +37,25 @@ jobs:
             echo "v$VERSION not released yet, will build"
             echo "should_release=true" >> "$GITHUB_OUTPUT"
           fi
+
+      # 更新说明取自上一个版本以来的 feat / fix / perf 提交标题，
+      # 去掉类型前缀和 issue 编号后按条目列出，供应用内更新弹窗展示
+      - name: Generate release notes
+        id: notes
+        run: |
+          PREV=$(git tag --merged HEAD --list 'v*' --sort=-v:refname | head -n 1)
+          NOTES=$(git log "${PREV:+$PREV..}HEAD" --format='%s' \
+            | grep -E '^(feat|fix|perf)(\([^)]*\))?!?: ' \
+            | sed -E 's/^[a-z]+(\([^)]*\))?!?: //; s/[[:space:]]*\(issue[0-9]+\)[[:space:]]*$//' \
+            | sed 's/^/- /')
+          if [ -z "$NOTES" ]; then
+            NOTES="- 问题修复与体验优化"
+          fi
+          {
+            echo "body<<SC_NOTES_EOF"
+            echo "$NOTES"
+            echo "SC_NOTES_EOF"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Install Linux dependencies (for Rust build scripts)
         run: |
@@ -119,7 +139,7 @@ jobs:
         with:
           tagName: v__VERSION__
           releaseName: SChat v__VERSION__
-          releaseBody: 详见仓库提交记录；产物为 Windows NSIS 安装包（自动处理 WebView2 Runtime），commit ${{ github.sha }}
+          releaseBody: ${{ needs.check.outputs.notes }}
           releaseDraft: false
           prerelease: false
           includeUpdaterJson: true

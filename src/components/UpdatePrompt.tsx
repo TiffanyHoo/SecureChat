@@ -45,6 +45,8 @@ export function UpdatePrompt() {
     return () => window.removeEventListener('keydown', onKey);
   }, [status, dismiss]);
 
+  const items = status?.kind === 'available' ? noteItems(status.notes) : [];
+
   return (
     <AnimatePresence>
       {status && (
@@ -68,10 +70,15 @@ export function UpdatePrompt() {
               {titleOf(status)}
             </h2>
 
-            {status.kind === 'available' && status.notes && (
-              <p className="mb-0 mt-2 max-h-40 overflow-auto whitespace-pre-line text-sm text-ink-muted">
-                {status.notes}
-              </p>
+            {status.kind === 'available' && items.length > 0 && (
+              <ul className="mb-0 mt-2 max-h-40 list-none overflow-auto p-0 text-sm text-ink-muted">
+                {items.map((item, index) => (
+                  <li key={index} className="flex gap-2">
+                    <span aria-hidden="true">•</span>
+                    <span>{item}</span>
+                  </li>
+                ))}
+              </ul>
             )}
             {status.kind === 'error' && (
               <p className="mb-0 mt-2 break-words text-sm text-ink-muted">
@@ -112,6 +119,15 @@ export function UpdatePrompt() {
       )}
     </AnimatePresence>
   );
+}
+
+/** 把更新说明按行拆成条目，去掉已有的列表符号 */
+function noteItems(notes: string | null): string[] {
+  if (!notes) return [];
+  return notes
+    .split(/\r?\n/)
+    .map((line) => line.replace(/^\s*[-*•]\s*/, '').trim())
+    .filter((line) => line.length > 0);
 }
 
 function titleOf(status: UpdateStatus): string {
