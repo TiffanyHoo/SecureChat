@@ -2,7 +2,10 @@ mod attachment_store;
 mod bridge;
 mod commands;
 mod desktop;
+mod diag_log;
 mod updater;
+
+use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -28,6 +31,17 @@ pub fn run() {
         ])
         .setup(|app| {
             desktop::setup(app)?;
+            let log = app
+                .handle()
+                .path()
+                .app_log_dir()
+                .map_err(|error| error.to_string())
+                .and_then(|dir| diag_log::init(&dir).map_err(|error| error.to_string()));
+            match log {
+                Ok(_) => diag_log::log_app_started(),
+                // 日志初始化失败不应阻止应用启动，也没有别处可以记录。
+                Err(error) => eprintln!("failed to initialize diag log: {error}"),
+            }
             updater::spawn_startup_check(app.handle().clone());
             Ok(())
         })

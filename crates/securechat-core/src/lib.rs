@@ -1,6 +1,7 @@
 pub mod attachment;
 mod connection;
 pub mod crypto;
+pub mod diag;
 mod error;
 pub mod protocol;
 mod room;

@@ -24,6 +24,7 @@ use crate::crypto::{
     parse_hello_payload, seal, verify_confirm_mac, EphemeralKey, SessionKeys, CONFIRM_MAC_SIZE,
     TIEBREAK_SIZE,
 };
+use crate::diag::{self, DiagLevel};
 use crate::protocol::{
     read_frame, write_frame, ChatMessage, Frame, FrameType, OverMessage, ProfileMessage,
     ReactionMessage,
@@ -237,8 +238,19 @@ impl SecureConnection {
         options.validate()?;
         let psk_text = Zeroizing::new(psk_text.into());
         validate_psk(&psk_text)?;
-        let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)).await?;
+        let listener = match TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)).await {
+            Ok(listener) => listener,
+            Err(error) => {
+                diag::emit(DiagLevel::Warn, "listen_failed", error.to_string());
+                return Err(error.into());
+            }
+        };
         let local_port = listener.local_addr()?.port();
+        diag::emit(
+            DiagLevel::Info,
+            "listen_started",
+            format!("port={local_port}"),
+        );
         let snapshot = Arc::new(RwLock::new(ConnectionSnapshot::new(
             ConnState::Listening,
             Some(local_port),
@@ -253,7 +265,7 @@ impl SecureConnection {
             Arc::clone(&snapshot),
             receiver,
         );
-        tokio::spawn(run_actor(actor, StartMode::Listen(listener)));
+        spawn_actor(actor, StartMode::Listen(listener));
         Ok(Self {
             commands,
             snapshot,
@@ -295,7 +307,7 @@ impl SecureConnection {
             Arc::clone(&snapshot),
             receiver,
         );
-        tokio::spawn(run_actor(actor, StartMode::Connect { host, port }));
+        spawn_actor(actor, StartMode::Connect { host, port });
         Ok(Self {
             commands,
             snapshot,
@@ -597,6 +609,7 @@ struct Actor {
     rekey: Option<RekeyState>,
     last_receive: Instant,
     last_send: Instant,
+    established_at: Option<Instant>,
     rotation_deadline: Instant,
     next_rotation_unix_ms: i64,
 }
@@ -630,6 +643,7 @@ impl Actor {
             rekey: None,
             last_receive: Instant::now(),
             last_send: Instant::now(),
+            established_at: None,
             rotation_deadline: Instant::now(),
             next_rotation_unix_ms: 0,
         }
@@ -649,6 +663,11 @@ impl Actor {
             snapshot.state = ConnState::Handshaking;
         });
         let _ = self.events.send(ConnectionEvent::Handshaking);
+        diag::emit(
+            DiagLevel::Info,
+            "handshake_started",
+            format!("role={}", if i_am_a { "a" } else { "b" }),
+        );
         let keys = match self.handshake(&mut stream, i_am_a).await? {
             HandshakeStep::Keys(keys) => keys,
             HandshakeStep::End(end) => return Ok(end),
@@ -683,6 +702,17 @@ impl Actor {
             fingerprint: self.keys.as_ref().expect("keys set").fingerprint(),
             next_rotation_unix_ms: self.next_rotation_unix_ms,
         });
+        self.established_at = Some(Instant::now());
+        diag::emit(
+            DiagLevel::Info,
+            "session_established",
+            format!(
+                "keepalive={}s dead={}s rotation={}min",
+                self.options.keep_alive_seconds,
+                self.options.dead_seconds,
+                self.options.rotation_minutes
+            ),
+        );
         self.session_loop().await
     }
 
@@ -1141,12 +1171,15 @@ impl Actor {
     async fn handle_attachment_meta(&mut self, frame: Frame) -> Result<()> {
         let plaintext = self.decrypt_incoming(&frame)?;
         if plaintext.len() > MAX_ATTACHMENT_META_SIZE {
+            diag::emit(DiagLevel::Warn, "attachment_meta_ignored", "too large");
             return Ok(());
         }
         let Ok(meta) = serde_json::from_slice::<AttachmentMeta>(&plaintext) else {
+            diag::emit(DiagLevel::Warn, "attachment_meta_ignored", "malformed");
             return Ok(());
         };
         if !attachment::validate_attachment_uid(&meta.uid) {
+            diag::emit(DiagLevel::Warn, "attachment_meta_ignored", "invalid uid");
             return Ok(());
         }
         if meta.validate().is_err() {
@@ -1199,12 +1232,18 @@ impl Actor {
     async fn handle_attachment_chunk(&mut self, frame: Frame) -> Result<()> {
         let plaintext = self.decrypt_incoming(&frame)?;
         let Ok(chunk) = attachment::parse_attachment_chunk(&plaintext) else {
+            diag::emit(DiagLevel::Warn, "attachment_chunk_ignored", "malformed");
             return Ok(());
         };
         let uid = chunk.uid.to_string();
         let index = chunk.index;
         let data_len = chunk.data.len();
         if !self.inbound_attachments.contains_key(&uid) {
+            diag::emit(
+                DiagLevel::Warn,
+                "attachment_chunk_unexpected",
+                "no active inbound attachment",
+            );
             let _ = self.send_abort(&uid, AttachmentAbortReason::Protocol).await;
             return Ok(());
         }
@@ -1308,6 +1347,7 @@ impl Actor {
     }
 
     fn emit_attachment_failed(&self, uid: &str, reason: AttachmentAbortReason) {
+        diag::emit(DiagLevel::Warn, "attachment_failed", reason.as_str());
         let _ = self.events.send(ConnectionEvent::AttachmentFailed {
             uid: uid.to_string(),
             reason: reason.as_str().to_string(),
@@ -1404,6 +1444,11 @@ impl Actor {
                 .is_some_and(|keys| keys.epoch == frame.epoch)
                 && frame.epoch.checked_add(1) == Some(current_epoch);
             if duplicate_previous {
+                diag::emit(
+                    DiagLevel::Warn,
+                    "rekey_ignored",
+                    format!("duplicate Rekey from previous epoch {}", frame.epoch),
+                );
                 return Ok(());
             }
         }
@@ -1496,6 +1541,11 @@ impl Actor {
             for waiter in rekey.waiters.drain(..) {
                 let _ = waiter.send(Ok(()));
             }
+            diag::emit(
+                DiagLevel::Info,
+                "rekey_finished",
+                format!("epoch={}", self.keys.as_ref().map_or(0, |keys| keys.epoch)),
+            );
         }
     }
 
@@ -1504,6 +1554,11 @@ impl Actor {
             for waiter in rekey.waiters.drain(..) {
                 let _ = waiter.send(Err(Error::Timeout("rekey")));
             }
+            diag::emit(
+                DiagLevel::Warn,
+                "rekey_expired",
+                format!("epoch={}", rekey.start_epoch),
+            );
         }
     }
 
@@ -1546,6 +1601,41 @@ impl Actor {
             .saturating_add((self.rotation_period().as_millis()).min(i64::MAX as u128) as i64);
     }
 
+    // 诊断字段只包含数值和枚举，不得加入消息内容、昵称、房间码等会话数据。
+    fn diag_context(&self) -> String {
+        let epoch = self.keys.as_ref().map(|keys| keys.epoch);
+        let recv_frames = epoch
+            .and_then(|epoch| self.recv_counters.get(&epoch))
+            .copied()
+            .unwrap_or(0);
+        format!(
+            "established_ms={} epoch={} since_rx_ms={} since_tx_ms={} sent_frames={} recv_frames={} rekey_in_progress={}",
+            self.established_at.map_or(-1, |at| at.elapsed().as_millis() as i64),
+            epoch.map_or(-1, |epoch| epoch as i64),
+            self.last_receive.elapsed().as_millis(),
+            self.last_send.elapsed().as_millis(),
+            self.send_counter,
+            recv_frames,
+            self.rekey.is_some()
+        )
+    }
+
+    fn report_session_end(&self, result: &Result<SessionEnd>) {
+        let (level, source, reason) = match result {
+            Ok(end) => (
+                DiagLevel::Info,
+                if end.notify_peer { "local" } else { "peer" },
+                end.reason.clone(),
+            ),
+            Err(error) => (DiagLevel::Warn, "error", error.to_string()),
+        };
+        diag::emit(
+            level,
+            "session_ended",
+            format!("source={source} reason={reason} {}", self.diag_context()),
+        );
+    }
+
     async fn finalize(&mut self, end: SessionEnd) {
         if end.notify_peer && self.writer.is_some() && self.keys.is_some() {
             let _ = tokio::time::timeout(
@@ -1582,8 +1672,20 @@ impl Actor {
     }
 }
 
+fn spawn_actor(actor: Actor, mode: StartMode) {
+    let task = tokio::spawn(run_actor(actor, mode));
+    // 连接任务 panic 时事件流会无声中断，界面停在旧状态，只能靠日志发现。
+    tokio::spawn(async move {
+        if task.await.is_err() {
+            diag::emit(DiagLevel::Error, "actor_panic", "connection task panicked");
+        }
+    });
+}
+
 async fn run_actor(mut actor: Actor, mode: StartMode) {
-    let end = match actor.start(mode).await {
+    let result = actor.start(mode).await;
+    actor.report_session_end(&result);
+    let end = match result {
         Ok(end) => end,
         Err(error) => SessionEnd::peer(error.to_string()),
     };
@@ -1805,5 +1907,54 @@ mod tests {
         let remaining = state.deadline.duration_since(Instant::now());
         assert!(remaining <= REKEY_TIMEOUT);
         assert!(remaining > REKEY_TIMEOUT - Duration::from_secs(1));
+    }
+
+    // 诊断回调是进程级全局状态，涉及它的断言集中在同一个测试里，避免并行测试互相覆盖。
+    #[tokio::test]
+    async fn diagnostics_report_anomalies_but_never_chat_content() {
+        let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let target = Arc::clone(&captured);
+        diag::set_sink(Arc::new(move |level, event, message| {
+            target
+                .lock()
+                .unwrap()
+                .push(format!("{level} {event} {message}"));
+        }));
+        let mut actor = test_actor();
+
+        let keys = actor.keys.as_ref().unwrap();
+        let payload = seal(
+            keys.peer_key(),
+            keys.peer_nonce_base(),
+            1,
+            FrameType::Data,
+            keys.epoch,
+            br#"{"uid":"message-uid-1","content":"top-secret-body"}"#,
+        )
+        .unwrap();
+        actor
+            .handle_frame(Frame::new(FrameType::Data, keys.epoch, payload).unwrap())
+            .await
+            .unwrap();
+
+        actor.rekey = Some(RekeyState::new(0, true, None).unwrap());
+        actor.expire_rekey();
+        actor.emit_attachment_failed("attachment-uid-1", AttachmentAbortReason::Timeout);
+        let context = actor.diag_context();
+        actor.report_session_end(&Err(Error::Timeout("connection dead timeout")));
+
+        let lines = captured.lock().unwrap().join("\n");
+        assert!(lines.contains("rekey_expired"), "{lines}");
+        assert!(lines.contains("attachment_failed timeout"), "{lines}");
+        assert!(
+            lines.contains("source=error reason=operation timed out: connection dead timeout"),
+            "{lines}"
+        );
+        assert!(context.contains("rekey_in_progress=false"), "{context}");
+        assert!(context.contains("epoch=0"), "{context}");
+        for private in ["top-secret-body", "message-uid-1", "attachment-uid-1"] {
+            assert!(!lines.contains(private), "{lines}");
+            assert!(!context.contains(private), "{context}");
+        }
     }
 }
