@@ -78,7 +78,7 @@ A（连接方）                                      B（监听方）
 - AAD：`type(1B) ‖ epoch(4B) ‖ counter(4B) ‖ plainLen(4B)`，共 13 字节。
 - 接收端按 epoch 保存最后接收计数器，要求严格递增；重复、乱序或篡改都会关闭连接。
 - 密钥指纹为 `SHA256(keyA2B ‖ keyB2A)` 前 8 字节的小写十六进制，供双方人工比对。
-- 加密 JSON 字段保持：聊天 `{content: "..."}`、显示名 `{name: "..."}`、OVER `{kind: "..."}`、回应 `{uid, reaction}`。
+- 加密 JSON 字段保持：聊天 `{uid, content, replyTo?}`（`replyTo` 为被回复消息的 uid，仅引用回复时携带，只传标识不传原文；旧版本会忽略该字段，新版本收到无该字段的消息时按普通消息处理）、显示名 `{name: "..."}`、OVER `{kind: "..."}`、回应 `{uid, reaction}`。
 - 图片消息不使用 Data 文本帧，而是 `AttachmentMeta` 创建消息、`AttachmentChunk` 传输分片、`AttachmentAbort` 终止；`uid` 同时作为传输 ID。
 - 单图上限 20 MiB，分片 64 KiB，最多 320 片；分片载荷为 `[1B uidLen][uid][4B index BE][data]`，整帧最大约 65,634 字节，仍低于 1 MiB。
 - 接收端增量拼接、校验每片长度与序号、首片嗅探图片魔数并以嗅探结果修正 MIME、完成时校验整图 SHA-256；附件层错误只终止当前传输，不关闭会话。发送端也以文件魔数而不是扩展名决定 MIME，避免“改扩展名的图片”失败。

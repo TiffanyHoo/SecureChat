@@ -19,8 +19,8 @@ export const getSnapshot = () => invoke<SessionSnapshot>('get_snapshot');
 
 export const disconnect = (sessionId: number, reason = '本地主动断开') =>
   invoke<void>('disconnect', { sessionId, reason });
-export const sendMessage = (sessionId: number, uid: string, content: string) =>
-  invoke<void>('send_message', { sessionId, uid, content });
+export const sendMessage = (sessionId: number, uid: string, content: string, replyTo?: string) =>
+  invoke<void>('send_message', { sessionId, uid, content, replyTo: replyTo ?? null });
 export const sendImage = (
   sessionId: number,
   uid: string,

@@ -165,6 +165,9 @@ pub struct ChatMessage {
     #[serde(default)]
     pub uid: String,
     pub content: String,
+    /// 被回复消息的 uid；仅传标识，不携带被引用的原文
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

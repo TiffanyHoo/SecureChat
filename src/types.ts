@@ -39,6 +39,8 @@ export interface MessagePayload {
   sender: string;
   content: string;
   sentAtUnixMs: number;
+  /** 被回复消息的 uid，普通消息为 null */
+  replyTo?: string | null;
 }
 
 export interface AttachmentStartedPayload {

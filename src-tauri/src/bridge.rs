@@ -108,7 +108,8 @@ fn convert(event: ConnectionEvent, attachments: &AttachmentStore) -> (&'static s
             from,
             content,
             timestamp_unix_ms,
-            ..
+            epoch: _,
+            reply_to,
         } => (
             "message",
             json!({
@@ -116,6 +117,7 @@ fn convert(event: ConnectionEvent, attachments: &AttachmentStore) -> (&'static s
                 "sender": from,
                 "content": content,
                 "sentAtUnixMs": timestamp_unix_ms,
+                "replyTo": reply_to,
             }),
         ),
         ConnectionEvent::PeerName { name } => ("peer-name", json!({ "name": name })),
@@ -226,14 +228,32 @@ mod tests {
                 content: "secret".into(),
                 timestamp_unix_ms: 42,
                 epoch: 3,
+                reply_to: None,
             },
             &store(),
         );
         assert_eq!(kind, "message");
         assert_eq!(
             payload,
-            json!({"uid": "uid-1", "sender": "peer", "content": "secret", "sentAtUnixMs": 42})
+            json!({"uid": "uid-1", "sender": "peer", "content": "secret", "sentAtUnixMs": 42, "replyTo": null})
         );
+    }
+
+    #[test]
+    fn reply_reference_is_forwarded_to_the_frontend() {
+        let (kind, payload) = convert(
+            ConnectionEvent::Message {
+                uid: "uid-2".into(),
+                from: "peer".into(),
+                content: "reply".into(),
+                timestamp_unix_ms: 42,
+                epoch: 3,
+                reply_to: Some("uid-1".into()),
+            },
+            &store(),
+        );
+        assert_eq!(kind, "message");
+        assert_eq!(payload["replyTo"], json!("uid-1"));
     }
 
     #[test]

@@ -226,6 +226,51 @@ async fn loopback_messages_and_peer_names_flow_in_both_directions() {
 }
 
 #[tokio::test]
+async fn reply_reference_flows_to_peer_and_plain_messages_carry_none() {
+    let mut pair = establish_pair().await;
+    pair.client.send_message("uid-1", "原消息").await.unwrap();
+    assert!(matches!(
+        next_message_event(&mut pair.server_events).await,
+        ConnectionEvent::Message { reply_to: None, .. }
+    ));
+
+    pair.server
+        .send_reply("uid-2", "引用回复", "uid-1")
+        .await
+        .unwrap();
+    match next_message_event(&mut pair.client_events).await {
+        ConnectionEvent::Message {
+            uid,
+            content,
+            reply_to,
+            ..
+        } => {
+            assert_eq!(uid, "uid-2");
+            assert_eq!(content, "引用回复");
+            assert_eq!(reply_to.as_deref(), Some("uid-1"));
+        }
+        other => panic!("expected message, got {other:?}"),
+    }
+    pair.client.disconnect().await.unwrap();
+    pair.server.disconnect().await.unwrap();
+}
+
+async fn next_message_event(
+    events: &mut mpsc::UnboundedReceiver<ConnectionEvent>,
+) -> ConnectionEvent {
+    timeout(Duration::from_secs(5), async {
+        loop {
+            let event = events.recv().await.expect("event channel closed");
+            if matches!(event, ConnectionEvent::Message { .. }) {
+                return event;
+            }
+        }
+    })
+    .await
+    .expect("message timeout")
+}
+
+#[tokio::test]
 async fn mismatched_psk_disconnects_without_establishing() {
     let mut pair = create_pair_with_psk(PSK, OTHER_PSK).await;
     let server_reason = next_disconnect(&mut pair.server_events).await;

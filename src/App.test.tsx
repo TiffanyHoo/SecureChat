@@ -132,9 +132,117 @@ describe('App', () => {
     fireEvent.change(input, { target: { value: '加密消息' } });
     fireEvent.click(screen.getByRole('button', { name: '发送' }));
     await waitFor(() =>
-      expect(mocks.sendMessage).toHaveBeenCalledWith(1, expect.any(String), '加密消息'),
+      expect(mocks.sendMessage).toHaveBeenCalledWith(
+        1,
+        expect.any(String),
+        '加密消息',
+        undefined,
+      ),
     );
     expect(input).toHaveValue('');
     expect(screen.getByText('加密消息')).toBeInTheDocument();
+  });
+
+  // 进入已建立的会话并收到一条来自对方的消息，返回该消息的 uid
+  const enterChatWithPeerMessage = async (content: string) => {
+    render(<App />);
+    await waitFor(() => expect(mocks.eventHandler).toBeDefined());
+    completeNameSetup('小明');
+    fireEvent.click(screen.getByRole('button', { name: '创建房间' }));
+    await screen.findByLabelText('消息内容');
+    act(() => {
+      mocks.eventHandler?.({
+        sessionId: 1,
+        seq: 1,
+        kind: 'state',
+        payload: {
+          state: 'established',
+          status: '安全会话已建立',
+          epoch: 0,
+          fingerprint: 'abc',
+          nextRotationUnixMs: Date.now() + 600_000,
+        },
+      });
+      mocks.eventHandler?.({
+        sessionId: 1,
+        seq: 2,
+        kind: 'message',
+        payload: { uid: 'uid-peer', sender: '对方', content, sentAtUnixMs: 1 },
+      });
+    });
+    return 'uid-peer';
+  };
+
+  it('点击回复后显示回复条，发送时带上被回复消息的 uid 并在气泡中显示引用', async () => {
+    mocks.sendMessage.mockResolvedValue(true);
+    await enterChatWithPeerMessage('原消息');
+    expect(screen.queryByRole('group', { name: '正在回复' })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '回复这条消息' }));
+    const bar = screen.getByRole('group', { name: '正在回复' });
+    expect(bar).toHaveTextContent('正在回复 对方');
+    expect(bar).toHaveTextContent('原消息');
+    expect(screen.getByLabelText('消息内容')).toHaveFocus();
+
+    fireEvent.change(screen.getByLabelText('消息内容'), { target: { value: '回复内容' } });
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() =>
+      expect(mocks.sendMessage).toHaveBeenCalledWith(
+        1,
+        expect.any(String),
+        '回复内容',
+        'uid-peer',
+      ),
+    );
+    await waitFor(() =>
+      expect(screen.queryByRole('group', { name: '正在回复' })).not.toBeInTheDocument(),
+    );
+    // 引用块与原消息各显示一次原文
+    expect(screen.getAllByText('原消息')).toHaveLength(2);
+  });
+
+  it('在输入框按 Esc 或点击取消回复会清除回复条', async () => {
+    await enterChatWithPeerMessage('原消息');
+    fireEvent.click(screen.getByRole('button', { name: '回复这条消息' }));
+
+    fireEvent.keyDown(screen.getByLabelText('消息内容'), { key: 'Escape' });
+    expect(screen.queryByRole('group', { name: '正在回复' })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '回复这条消息' }));
+    fireEvent.click(screen.getByRole('button', { name: '取消回复' }));
+    expect(screen.queryByRole('group', { name: '正在回复' })).not.toBeInTheDocument();
+  });
+
+  it('对方发来的回复消息按引用块展示', async () => {
+    render(<App />);
+    await waitFor(() => expect(mocks.eventHandler).toBeDefined());
+    completeNameSetup('小明');
+    fireEvent.click(screen.getByRole('button', { name: '创建房间' }));
+    await screen.findByLabelText('消息内容');
+    act(() => {
+      mocks.eventHandler?.({
+        sessionId: 1,
+        seq: 1,
+        kind: 'message',
+        payload: { uid: 'uid-a', sender: '对方', content: '提问', sentAtUnixMs: 1 },
+      });
+      mocks.eventHandler?.({
+        sessionId: 1,
+        seq: 2,
+        kind: 'message',
+        payload: {
+          uid: 'uid-b',
+          sender: '对方',
+          content: '回答',
+          sentAtUnixMs: 2,
+          replyTo: 'uid-a',
+        },
+      });
+    });
+
+    const quote = screen.getByRole('button', { name: /提问/ });
+    expect(quote).toHaveTextContent('对方');
+    expect(quote).toHaveTextContent('提问');
+    expect(screen.getByText('回答')).toBeInTheDocument();
   });
 });

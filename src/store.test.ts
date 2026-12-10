@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   formatCountdown,
   initialSessionState,
+  quoteSummary,
   sessionReducer,
   type SessionState,
 } from './store';
@@ -61,6 +62,41 @@ describe('sessionReducer', () => {
       snapshot: { sessionId: 7, seq: 1, peerName: '', ...payload },
     });
     expect(snapshot.messages).toHaveLength(2);
+  });
+
+  it('引用回复在本地消息与对方消息上都记录被回复的 uid', () => {
+    const state = started();
+    const remote = sessionReducer(state, {
+      type: 'event',
+      event: event(1, 'message', {
+        uid: 'u1',
+        sender: '对方',
+        content: '原消息',
+        sentAtUnixMs: 1,
+      } as never),
+    });
+    const local = sessionReducer(remote, {
+      type: 'local-message',
+      sender: '我',
+      content: '本地回复',
+      uid: 'u2',
+      replyTo: 'u1',
+    });
+    const replied = sessionReducer(local, {
+      type: 'event',
+      event: event(2, 'message', {
+        uid: 'u3',
+        sender: '对方',
+        content: '对方回复',
+        sentAtUnixMs: 2,
+        replyTo: 'u2',
+      } as never),
+    });
+
+    expect(replied.messages[1]).not.toHaveProperty('replyTo');
+    expect(replied.messages[2]).toMatchObject({ content: '本地回复', replyTo: 'u1' });
+    expect(replied.messages[3]).toMatchObject({ content: '对方回复', replyTo: 'u2' });
+    expect(quoteSummary(replied.messages[1])).toBe('原消息');
   });
 
   it('表情回应按 uid 归属并支持双方切换', () => {

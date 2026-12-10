@@ -11,7 +11,7 @@ import {
 import { writeText } from '@tauri-apps/plugin-clipboard-manager';
 import { buttonOver, buttonSecondary } from '../ui/ui';
 import { emojiMaxScale, chipExit, emojiPulse, springEnter, springPop } from '../ui/motion';
-import type { ChatMessage, ReactionKey } from '../store';
+import { quoteSummary, type ChatMessage, type ReactionKey } from '../store';
 import { ImageMessage } from './ImageMessage';
 import { ImageViewer } from './ImageViewer';
 
@@ -20,6 +20,7 @@ interface MessageListProps {
   onRespondOver: (accept: boolean) => void;
   onToggleReaction: (uid: string, reaction: ReactionKey) => void;
   onCancelImage?: (uid: string) => void;
+  onReply?: (uid: string) => void;
 }
 
 const REACTION_EMOJI: Record<ReactionKey, string> = {
@@ -36,7 +37,37 @@ const REACTION_ARIA: Record<ReactionKey, string> = {
 
 const REACTION_ORDER: ReactionKey[] = ['like', 'heart', 'copythat'];
 const STAMP_DURATION_MS = 1400;
+const HIGHLIGHT_DURATION_MS = 1400;
 const GROUP_WINDOW_MS = 5 * 60 * 1000;
+
+/** 回复消息气泡顶部的引用块；被引用的消息本地不存在时给出占位提示 */
+function QuoteBlock({
+  target,
+  mine,
+  onJump,
+}: {
+  target: ChatMessage | undefined;
+  mine: boolean;
+  onJump: (target: ChatMessage) => void;
+}) {
+  const tone = mine
+    ? 'border-accent/50 bg-accent-soft text-accent'
+    : 'border-line border-l-accent bg-surface-muted text-ink-muted';
+  if (!target) {
+    return <div className={`rounded-lg border-l-2 px-2.5 py-1.5 text-xs ${tone}`}>引用内容不可用</div>;
+  }
+  return (
+    <button
+      type="button"
+      title="跳转到被回复的消息"
+      onClick={() => onJump(target)}
+      className={`w-full cursor-pointer rounded-lg border-l-2 px-2.5 py-1.5 text-left motion-safe:transition hover:brightness-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus ${tone}`}
+    >
+      <strong className="block text-[0.7rem] font-semibold">{target.sender ?? '对方'}</strong>
+      <span className="line-clamp-2 block text-xs">{quoteSummary(target)}</span>
+    </button>
+  );
+}
 
 const timeFormatter = new Intl.DateTimeFormat('zh-CN', {
   hour: '2-digit',
@@ -213,11 +244,13 @@ export function MessageList({
   onRespondOver,
   onToggleReaction,
   onCancelImage,
+  onReply,
 }: MessageListProps) {
   const listRef = useRef<HTMLOListElement>(null);
   const bubbleRefs = useRef(new Map<string, HTMLDivElement>());
   const stickToBottom = useRef(true);
   const [stamped, setStamped] = useState<string[]>([]);
+  const [highlightedId, setHighlightedId] = useState<string | null>(null);
   const [activeReactionId, setActiveReactionId] = useState<string | null>(null);
   const [viewerUrl, setViewerUrl] = useState<string | null>(null);
   // 记录上一帧每条消息的 copythat 状态：新增时触发印章（本地/远端一致），取消不触发
@@ -282,6 +315,18 @@ export function MessageList({
     if (list && stickToBottom.current) list.scrollTop = list.scrollHeight;
   };
 
+  // 点击引用块：滚动到原消息并短暂高亮
+  const jumpToMessage = (target: ChatMessage) => {
+    bubbleRefs.current.get(target.id)?.scrollIntoView?.({ block: 'center' });
+    setHighlightedId(target.id);
+  };
+
+  useEffect(() => {
+    if (!highlightedId) return;
+    const timer = window.setTimeout(() => setHighlightedId(null), HIGHLIGHT_DURATION_MS);
+    return () => window.clearTimeout(timer);
+  }, [highlightedId]);
+
   return (
     <>
       <ol
@@ -337,6 +382,10 @@ export function MessageList({
         const sentAt = message.sentAtUnixMs ?? Date.now();
         const formattedTime = timeFormatter.format(sentAt);
         const stampedNow = message.uid !== undefined && stamped.includes(message.uid);
+        const quoted = message.replyTo
+          ? messages.find((entry) => entry.uid === message.replyTo)
+          : undefined;
+        const highlighted = message.id === highlightedId;
         return (
           <motion.li
             key={message.id}
@@ -381,36 +430,79 @@ export function MessageList({
                 event.preventDefault();
                 setActiveReactionId(message.id);
               }}
-              className="relative inline-flex max-w-[min(23rem,80%)] rounded-2xl focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
+              className={`relative inline-flex max-w-[min(23rem,80%)] flex-col rounded-2xl focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus ${
+                highlighted ? 'ring-2 ring-accent ring-offset-1' : ''
+              } ${
+                message.attachment
+                  ? ''
+                  : mine
+                    ? 'gap-1.5 bg-gradient-to-br from-accent to-accent-strong px-3 py-2 text-white shadow-sm'
+                    : 'gap-1.5 border border-line bg-surface px-3 py-2 text-ink shadow-sm'
+              } ${
+                mine ? 'rounded-tr-sm' : 'rounded-tl-sm'
+              }`}
             >
               {message.attachment ? (
-                <ImageMessage
-                  message={message}
-                  mine={mine}
-                  onOpen={setViewerUrl}
-                  onCancel={onCancelImage ?? (() => {})}
-                  onLoad={followBottom}
-                />
-              ) : (
-                <div
-                  className={`px-3 py-2 text-sm leading-relaxed whitespace-pre-wrap select-text shadow-sm [overflow-wrap:anywhere] ${
-                    mine
-                      ? 'rounded-2xl rounded-tr-sm bg-gradient-to-br from-accent to-accent-strong text-white'
-                      : 'rounded-2xl rounded-tl-sm border border-line bg-surface text-ink'
-                  }`}
-                >
-                  {message.content}
+                <div className="flex flex-col gap-1.5">
+                  {message.replyTo && (
+                    <QuoteBlock target={quoted} mine={mine} onJump={jumpToMessage} />
+                  )}
+                  <ImageMessage
+                    message={message}
+                    mine={mine}
+                    onOpen={setViewerUrl}
+                    onCancel={onCancelImage ?? (() => {})}
+                    onLoad={followBottom}
+                  />
                 </div>
+              ) : (
+                <>
+                  {message.replyTo && (
+                    <QuoteBlock target={quoted} mine={mine} onJump={jumpToMessage} />
+                  )}
+                  <div className="text-sm leading-relaxed whitespace-pre-wrap select-text [overflow-wrap:anywhere]">
+                    {message.content}
+                  </div>
+                </>
               )}
-              {!isGroupStart && (
-                <time
-                  dateTime={new Date(sentAt).toISOString()}
-                  className={`pointer-events-none absolute top-1/2 -translate-y-1/2 text-[0.68rem] whitespace-nowrap text-ink-muted opacity-0 motion-safe:transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100 ${
-                    mine ? 'right-full mr-2' : 'left-full ml-2'
+              {message.uid && (
+                <div
+                  className={`absolute top-1/2 flex -translate-y-1/2 items-center gap-1.5 opacity-0 motion-safe:transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100 ${
+                    mine ? 'right-full mr-2 flex-row-reverse' : 'left-full ml-2'
                   }`}
                 >
-                  {formattedTime}
-                </time>
+                  {!isGroupStart && (
+                    <time
+                      dateTime={new Date(sentAt).toISOString()}
+                      className="pointer-events-none text-[0.68rem] whitespace-nowrap text-ink-muted"
+                    >
+                      {formattedTime}
+                    </time>
+                  )}
+                  {onReply && (
+                    <button
+                      type="button"
+                      aria-label="回复这条消息"
+                      title="回复"
+                      onClick={() => onReply(message.uid!)}
+                      className="pointer-events-none flex size-7 cursor-pointer items-center justify-center rounded-full border border-line bg-surface text-ink-muted shadow-sm hover:border-accent/60 hover:bg-surface-muted hover:text-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus group-hover:pointer-events-auto group-focus-within:pointer-events-auto [@media(hover:none)]:pointer-events-auto"
+                    >
+                      <svg
+                        viewBox="0 0 24 24"
+                        aria-hidden="true"
+                        className="size-3.5"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      >
+                        <path d="M16 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z" />
+                        <path d="M5 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z" />
+                      </svg>
+                    </button>
+                  )}
+                </div>
               )}
               {stampedNow && (
                 <motion.span

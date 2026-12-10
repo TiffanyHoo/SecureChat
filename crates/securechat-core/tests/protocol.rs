@@ -90,6 +90,7 @@ fn json_payloads_match_dotnet_camel_case() {
     let chat = serde_json::to_vec(&ChatMessage {
         uid: "uid-1".into(),
         content: "你好🦀".into(),
+        reply_to: None,
     })
     .unwrap();
     assert_eq!(
@@ -111,6 +112,30 @@ fn json_payloads_match_dotnet_camel_case() {
         r#"{"kind":"request"}"#
     );
     assert!(serde_json::from_slice::<ChatMessage>(b"not-json").is_err());
+}
+
+#[test]
+fn chat_message_reply_to_is_optional_and_backward_compatible() {
+    let reply = serde_json::to_string(&ChatMessage {
+        uid: "uid-2".into(),
+        content: "reply".into(),
+        reply_to: Some("uid-1".into()),
+    })
+    .unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&reply).unwrap()["replyTo"],
+        "uid-1"
+    );
+    let parsed: ChatMessage = serde_json::from_str(&reply).unwrap();
+    assert_eq!(parsed.reply_to.as_deref(), Some("uid-1"));
+
+    // 旧版对端发来的消息没有 replyTo 字段
+    let legacy: ChatMessage = serde_json::from_str(r#"{"uid":"uid-1","content":"hi"}"#).unwrap();
+    assert_eq!(legacy.reply_to, None);
+    assert_eq!(
+        serde_json::to_string(&legacy).unwrap(),
+        r#"{"uid":"uid-1","content":"hi"}"#
+    );
 }
 
 #[test]

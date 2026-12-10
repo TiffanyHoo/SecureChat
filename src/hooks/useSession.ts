@@ -231,14 +231,14 @@ export function useSession() {
   }, [dispatch]);
 
   const sendMessage = useCallback(
-    async (sender: string, content: string) => {
+    async (sender: string, content: string, replyTo?: string) => {
       const current = stateRef.current;
       const text = content.trim();
       if (current.sessionId === null || !isConnected(current) || !text) return false;
       const uid = newMessageUid();
-      dispatch({ type: 'local-message', sender, content: text, uid });
+      dispatch({ type: 'local-message', sender, content: text, uid, replyTo });
       try {
-        await api.sendMessage(current.sessionId, uid, text);
+        await api.sendMessage(current.sessionId, uid, text, replyTo);
         return true;
       } catch (error) {
         dispatch({ type: 'command-error', message: `发送失败：${errorMessage(error)}` });

@@ -106,6 +106,7 @@ pub enum ConnectionEvent {
         content: String,
         timestamp_unix_ms: i64,
         epoch: u32,
+        reply_to: Option<String>,
     },
     PeerName {
         name: String,
@@ -185,6 +186,7 @@ enum Command {
     SendMessage {
         uid: String,
         content: String,
+        reply_to: Option<String>,
         response: Response,
     },
     SendOver {
@@ -348,11 +350,32 @@ impl SecureConnection {
         uid: impl Into<String>,
         content: impl Into<String>,
     ) -> Result<()> {
+        self.send_chat_message(uid, content, None).await
+    }
+
+    /// 发送一条引用回复；`reply_to` 为被回复消息的 uid
+    pub async fn send_reply(
+        &self,
+        uid: impl Into<String>,
+        content: impl Into<String>,
+        reply_to: impl Into<String>,
+    ) -> Result<()> {
+        self.send_chat_message(uid, content, Some(reply_to.into()))
+            .await
+    }
+
+    async fn send_chat_message(
+        &self,
+        uid: impl Into<String>,
+        content: impl Into<String>,
+        reply_to: Option<String>,
+    ) -> Result<()> {
         let (response, result) = oneshot::channel();
         self.commands
             .send(Command::SendMessage {
                 uid: uid.into(),
                 content: content.into(),
+                reply_to,
                 response,
             })
             .await
@@ -853,10 +876,15 @@ impl Actor {
             Some(Command::SendMessage {
                 uid,
                 content,
+                reply_to,
                 response,
             }) => {
-                let payload = serde_json::to_vec(&ChatMessage { uid, content })
-                    .map_err(|error| Error::Protocol(error.to_string()))?;
+                let payload = serde_json::to_vec(&ChatMessage {
+                    uid,
+                    content,
+                    reply_to,
+                })
+                .map_err(|error| Error::Protocol(error.to_string()))?;
                 let result = self.send_encrypted(FrameType::Data, &payload).await;
                 if let Err(error) = result {
                     let reason = error.to_string();
@@ -958,6 +986,7 @@ impl Actor {
                     content: message.content,
                     timestamp_unix_ms: unix_time_ms(),
                     epoch,
+                    reply_to: message.reply_to,
                 });
             }
             FrameType::Profile => {

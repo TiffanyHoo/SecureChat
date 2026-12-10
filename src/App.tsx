@@ -6,7 +6,7 @@ import { NameSetup, loadDisplayName, saveDisplayName } from './components/NameSe
 import { useSession } from './hooks/useSession';
 import { buttonOver, buttonPrimary, buttonSecondary, buttonText } from './ui/ui';
 import { breathPulse, springEnter, springPop, statusRipple } from './ui/motion';
-import { formatCountdown, isConnected, isBusy } from './store';
+import { formatCountdown, isConnected, isBusy, quoteSummary } from './store';
 
 export default function App() {
   const [config, setConfig] = useState<ConnectionConfig>(() => ({
@@ -17,6 +17,8 @@ export default function App() {
   // 首次启动（未设置过名称）时显示设置引导（issue #7）
   const [needsNameSetup, setNeedsNameSetup] = useState(() => !loadDisplayName());
   const [input, setInput] = useState('');
+  // 引用回复（issue #13）：仅保存被回复消息的 uid，展示内容从消息列表实时解析
+  const [replyToUid, setReplyToUid] = useState<string | null>(null);
   const [copiedFlash, setCopiedFlash] = useState(false);
   const [now, setNow] = useState(Date.now());
   const {
@@ -44,7 +46,14 @@ export default function App() {
   const busy = isBusy(session);
   const inChat = connected || busy;
   const sendingImage = session.messages.some((message) => message.attachment?.status === 'sending');
+  const replyTarget =
+    replyToUid === null ? undefined : session.messages.find((message) => message.uid === replyToUid);
+  // 被回复的消息已不在列表中（如会话结束清空）时取消回复状态
+  useEffect(() => {
+    if (replyToUid !== null && !replyTarget) setReplyToUid(null);
+  }, [replyToUid, replyTarget]);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const messageInputRef = useRef<HTMLInputElement>(null);
   const changeConfig = (field: keyof ConnectionConfig, value: string) => {
     setConfig((current) => ({ ...current, [field]: value }));
     // 面板中修改显示名时同步持久化，保证下次启动使用最新名称
@@ -70,8 +79,11 @@ export default function App() {
     event.preventDefault();
     if (!input.trim() || !connected) return;
     const content = input;
+    const replyTo = replyTarget?.uid;
     setInput('');
-    void sendMessage(config.displayName.trim(), content);
+    void sendMessage(config.displayName.trim(), content, replyTo).then((ok) => {
+      if (ok) setReplyToUid(null);
+    });
   };
 
   // 记录闪烁复位定时器：连点时清理上一次，避免早先的定时器提前关闭闪烁
@@ -217,9 +229,39 @@ export default function App() {
         onRespondOver={(accept) => void respondOver(accept)}
         onToggleReaction={(uid, reaction) => void sendReaction(uid, reaction)}
         onCancelImage={(uid) => void cancelImage(uid)}
+        onReply={(uid) => {
+          setReplyToUid(uid);
+          messageInputRef.current?.focus();
+        }}
       />
 
-      <form className="flex gap-2 border-t border-line bg-surface px-3 py-2.5" onSubmit={submitMessage} aria-label="发送消息">
+      <form
+        className="flex flex-col gap-2 border-t border-line bg-surface px-3 py-2.5"
+        onSubmit={submitMessage}
+        aria-label="发送消息"
+      >
+        {replyTarget && (
+          <div
+            role="group"
+            aria-label="正在回复"
+            className="flex items-center gap-2 rounded-lg border border-line bg-surface-muted px-3 py-1.5 text-xs"
+          >
+            <div className="min-w-0 flex-1 border-l-2 border-accent pl-2">
+              <strong className="block text-[0.7rem] font-semibold text-accent">
+                正在回复 {replyTarget.sender ?? '对方'}
+              </strong>
+              <span className="line-clamp-1 block text-ink-muted">{quoteSummary(replyTarget)}</span>
+            </div>
+            <button
+              type="button"
+              className={buttonText}
+              onClick={() => setReplyToUid(null)}
+            >
+              取消回复
+            </button>
+          </div>
+        )}
+        <div className="flex gap-2">
         <button
           type="button"
           className={`${buttonSecondary} px-3`}
@@ -255,10 +297,18 @@ export default function App() {
           消息内容
         </label>
         <input
+          ref={messageInputRef}
           id="message-input"
           name="message"
           value={input}
           onChange={(event) => setInput(event.target.value)}
+          onKeyDown={(event) => {
+            // Esc 取消回复；回应面板打开时焦点在面板内，不会走到这里
+            if (event.key === 'Escape' && replyToUid !== null) {
+              event.preventDefault();
+              setReplyToUid(null);
+            }
+          }}
           placeholder="输入消息，回车发送（传输前自动加密）"
           enterKeyHint="send"
           autoComplete="off"
@@ -268,6 +318,7 @@ export default function App() {
         <button type="submit" className={buttonPrimary} disabled={!connected || !input.trim()}>
           发送
         </button>
+        </div>
       </form>
 
       <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-line bg-surface-muted px-4 py-2 text-xs text-ink-muted">

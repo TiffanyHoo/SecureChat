@@ -348,6 +348,85 @@ describe('MessageList 右键回应面板', () => {
   });
 });
 
+describe('MessageList 引用回复', () => {
+  const original = messageAt('m1', 0, { content: '需要被回复的原消息' });
+  const reply = (overrides: Partial<ChatMessage> = {}): ChatMessage => ({
+    ...messageAt('m2', 60_000, { content: '这是回复' }),
+    replyTo: original.uid,
+    ...overrides,
+  });
+
+  it('点击回复按钮回调被回复消息的 uid，自己的消息也可以回复', () => {
+    const onReply = vi.fn();
+    render(
+      <MessageList
+        messages={[original, messageAt('m2', 60_000, { kind: 'mine', sender: '我', uid: 'uid-mine' })]}
+        onRespondOver={() => {}}
+        onToggleReaction={() => {}}
+        onReply={onReply}
+      />,
+    );
+
+    fireEvent.click(screen.getAllByRole('button', { name: '回复这条消息' })[0]);
+    fireEvent.click(screen.getAllByRole('button', { name: '回复这条消息' })[1]);
+
+    expect(onReply.mock.calls).toEqual([['uid-m1'], ['uid-mine']]);
+  });
+
+  it('回复消息显示引用块，包含原作者与原文摘要', () => {
+    renderList([original, reply()]);
+
+    const quote = screen.getByRole('button', { name: /需要被回复的原消息/ });
+    expect(quote).toHaveTextContent('对方');
+    expect(quote).toHaveTextContent('需要被回复的原消息');
+    expect(screen.getByText('这是回复')).toBeInTheDocument();
+  });
+
+  it('引用图片时显示占位文本，引用本地不存在的消息时提示不可用', () => {
+    const image = messageAt('img', 0, {
+      content: '',
+      attachment: {
+        id: 'uid-img',
+        mime: 'image/png',
+        size: 2048,
+        status: 'ready',
+        progress: 1,
+      },
+    });
+    const { rerender } = renderList([image, reply({ replyTo: 'uid-img' })]);
+    expect(screen.getByRole('button', { name: /\[图片\]/ })).toBeInTheDocument();
+
+    rerender(
+      <MessageList
+        messages={[reply({ replyTo: 'uid-missing' })]}
+        onRespondOver={() => {}}
+        onToggleReaction={() => {}}
+      />,
+    );
+    expect(screen.getByText('引用内容不可用')).toBeInTheDocument();
+    expect(screen.queryByTitle('跳转到被回复的消息')).not.toBeInTheDocument();
+  });
+
+  it('点击引用块滚动到原消息并高亮', () => {
+    const scrollIntoView = vi.fn();
+    Object.defineProperty(Element.prototype, 'scrollIntoView', {
+      configurable: true,
+      value: scrollIntoView,
+    });
+    try {
+      renderList([original, reply()]);
+      const bubble = screen.getByRole('group', { name: '消息：需要被回复的原消息' });
+
+      fireEvent.click(screen.getByRole('button', { name: /需要被回复的原消息/ }));
+
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: 'center' });
+      expect(bubble).toHaveClass('ring-2');
+    } finally {
+      delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+    }
+  });
+});
+
 describe('MessageList 回应后的滚动', () => {
   const reactedMessage = {
     ...baseMessage,

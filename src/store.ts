@@ -40,7 +40,20 @@ export interface ChatMessage {
   uid?: string;
   reactions?: MessageReaction[];
   attachment?: Attachment;
+  /** 被回复消息的 uid */
+  replyTo?: string;
 }
+
+const QUOTE_MAX_CHARS = 80;
+
+/** 引用块摘要：图片显示占位，文本折叠空白并截断 */
+export const quoteSummary = (message: Pick<ChatMessage, 'content' | 'attachment'>) => {
+  if (message.attachment) return '[图片]';
+  const chars = Array.from(message.content.replace(/\s+/g, ' ').trim());
+  return chars.length > QUOTE_MAX_CHARS
+    ? `${chars.slice(0, QUOTE_MAX_CHARS).join('')}…`
+    : chars.join('');
+};
 
 export interface SessionState {
   sessionId: number | null;
@@ -86,7 +99,7 @@ export type SessionAction =
     }
   | { type: 'event'; event: SessionEvent }
   | { type: 'snapshot'; snapshot: SessionSnapshot }
-  | { type: 'local-message'; sender: string; content: string; uid: string }
+  | { type: 'local-message'; sender: string; content: string; uid: string; replyTo?: string }
   | {
       type: 'local-image';
       sender: string;
@@ -207,6 +220,7 @@ const applyEvent = (state: SessionState, event: SessionEvent): SessionState => {
             content: event.payload.content,
             sentAtUnixMs: event.payload.sentAtUnixMs,
             uid: event.payload.uid,
+            ...(event.payload.replyTo ? { replyTo: event.payload.replyTo } : {}),
           },
         ],
       };
@@ -378,6 +392,7 @@ export function sessionReducer(state: SessionState, action: SessionAction): Sess
             content: action.content,
             sentAtUnixMs: Date.now(),
             uid: action.uid,
+            ...(action.replyTo ? { replyTo: action.replyTo } : {}),
           },
         ],
       };

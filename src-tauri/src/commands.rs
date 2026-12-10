@@ -268,13 +268,19 @@ pub async fn send_message(
     session_id: u64,
     uid: String,
     content: String,
+    reply_to: Option<String>,
 ) -> Result<(), String> {
     let session = state.get(session_id)?;
-    session
-        .connection
-        .send_message(uid, content)
-        .await
-        .map_err(to_message)
+    let sent = match reply_to {
+        Some(reply_to) => {
+            if reply_to.trim().is_empty() {
+                return Err("无效的引用消息标识".into());
+            }
+            session.connection.send_reply(uid, content, reply_to).await
+        }
+        None => session.connection.send_message(uid, content).await,
+    };
+    sent.map_err(to_message)
 }
 
 #[tauri::command]
