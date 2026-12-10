@@ -13,6 +13,11 @@ static UNREAD: AtomicU32 = AtomicU32::new(0);
 static TRAY_TIP_SHOWN: AtomicBool = AtomicBool::new(false);
 
 pub fn setup(app: &App) -> Result<(), Box<dyn std::error::Error>> {
+    // 必须先注册点击回调，之后弹出的通知才会上报点击并唤起窗口
+    let handle = app.handle().clone();
+    app.notification()
+        .on_action(move |_performed| show_main_window(&handle))?;
+
     let show = MenuItem::with_id(app, "show", "显示 SChat", true, None::<&str>)?;
     let check_update = MenuItem::with_id(app, "check-update", "检查更新", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
