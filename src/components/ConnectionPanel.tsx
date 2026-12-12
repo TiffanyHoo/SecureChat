@@ -15,7 +15,6 @@ interface ConnectionPanelProps {
   session: SessionState;
   onChange: (field: keyof ConnectionConfig, value: string) => void;
   onSubmit: () => void;
-  onCopy: () => void;
   onDisconnect: () => void;
 }
 
@@ -32,7 +31,6 @@ export function ConnectionPanel({
   session,
   onChange,
   onSubmit,
-  onCopy,
   onDisconnect,
 }: ConnectionPanelProps) {
   const busy = isBusy(session);
@@ -131,36 +129,6 @@ export function ConnectionPanel({
             </div>
           )}
         </fieldset>
-
-        {config.mode === 'create' && (
-          <div className="flex items-end gap-2.5">
-            <div className="grid min-w-0 flex-1 gap-1">
-              <label htmlFor="generated-room-code" className="text-xs leading-snug text-ink-muted">
-                生成的房间码
-              </label>
-              <input
-                id="generated-room-code"
-                name="generatedRoomCode"
-                value={session.generatedCode}
-                readOnly
-                placeholder="点击“创建房间”后生成"
-                aria-describedby="room-code-hint"
-                className={`${inputBase} font-mono text-xs`}
-              />
-            </div>
-            <button
-              type="button"
-              className={buttonSecondary}
-              disabled={!session.generatedCode}
-              onClick={onCopy}
-            >
-              复制房间码
-            </button>
-          </div>
-        )}
-        <span id="room-code-hint" className="sr-only">
-          房间码包含连接地址和随机会话口令，请仅通过可信渠道分享。
-        </span>
 
         <div className="flex min-h-8 items-center gap-2.5">
           {canConfigure ? (

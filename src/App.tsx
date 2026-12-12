@@ -8,6 +8,8 @@ import { buttonOver, buttonPrimary, buttonSecondary, buttonText } from './ui/ui'
 import { breathPulse, springEnter, springPop, statusRipple } from './ui/motion';
 import { formatCountdown, isConnected, isBusy, quoteSummary } from './store';
 
+const MESSAGE_MAX_LINES = 3;
+
 export default function App() {
   const [config, setConfig] = useState<ConnectionConfig>(() => ({
     mode: 'create',
@@ -53,7 +55,7 @@ export default function App() {
     if (replyToUid !== null && !replyTarget) setReplyToUid(null);
   }, [replyToUid, replyTarget]);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const messageInputRef = useRef<HTMLInputElement>(null);
+  const messageInputRef = useRef<HTMLTextAreaElement>(null);
   const changeConfig = (field: keyof ConnectionConfig, value: string) => {
     setConfig((current) => ({ ...current, [field]: value }));
     // 面板中修改显示名时同步持久化，保证下次启动使用最新名称
@@ -75,8 +77,7 @@ export default function App() {
     }
   };
 
-  const submitMessage = (event: FormEvent) => {
-    event.preventDefault();
+  const sendCurrentMessage = () => {
     if (!input.trim() || !connected) return;
     const content = input;
     const replyTo = replyTarget?.uid;
@@ -85,6 +86,24 @@ export default function App() {
       if (ok) setReplyToUid(null);
     });
   };
+
+  const submitMessage = (event: FormEvent) => {
+    event.preventDefault();
+    sendCurrentMessage();
+  };
+
+  // 输入框随内容增高，最多三条（issue #14）
+  useEffect(() => {
+    const element = messageInputRef.current;
+    if (!element) return;
+    element.style.height = 'auto';
+    const lineHeight = Number.parseFloat(getComputedStyle(element).lineHeight) || 20;
+    // 高度按 border-box 计算：py-2 上下各 8px，加上上下各 1px 边框
+    const maxHeight = lineHeight * MESSAGE_MAX_LINES + 16 + 2;
+    const targetHeight = Math.min(element.scrollHeight + 2, maxHeight);
+    element.style.height = `${targetHeight}px`;
+    element.style.overflowY = element.scrollHeight + 2 > maxHeight ? 'auto' : 'hidden';
+  }, [input]);
 
   // 记录闪烁复位定时器：连点时清理上一次，避免早先的定时器提前关闭闪烁
   const copyFlashTimer = useRef<number | undefined>(undefined);
@@ -126,7 +145,6 @@ export default function App() {
         session={session}
         onChange={changeConfig}
         onSubmit={submitConnection}
-        onCopy={() => void copyRoomCode()}
         onDisconnect={() => void disconnect()}
       />
     );
@@ -296,10 +314,11 @@ export default function App() {
         <label htmlFor="message-input" className="sr-only">
           消息内容
         </label>
-        <input
+        <textarea
           ref={messageInputRef}
           id="message-input"
           name="message"
+          rows={1}
           value={input}
           onChange={(event) => setInput(event.target.value)}
           onKeyDown={(event) => {
@@ -307,13 +326,20 @@ export default function App() {
             if (event.key === 'Escape' && replyToUid !== null) {
               event.preventDefault();
               setReplyToUid(null);
+              return;
+            }
+            // Shift/Alt+Enter 换行；输入法组词中的回车不发送（issue #14）
+            if (event.key === 'Enter' && !event.shiftKey && !event.altKey) {
+              if (event.nativeEvent.isComposing) return;
+              event.preventDefault();
+              sendCurrentMessage();
             }
           }}
-          placeholder="输入消息，回车发送（传输前自动加密）"
+          placeholder="输入消息，回车发送，Shift+Enter 换行"
           enterKeyHint="send"
           autoComplete="off"
           disabled={!connected}
-          className="min-w-0 flex-1 cursor-text rounded-full border border-transparent bg-surface-muted px-4 py-2 text-sm text-ink transition placeholder:text-ink-muted/70 focus-visible:border-accent focus-visible:bg-surface focus-visible:outline-none disabled:cursor-not-allowed"
+          className="chat-input min-w-0 flex-1 resize-none rounded-2xl border border-transparent bg-surface-muted px-4 py-2 text-sm leading-5 text-ink transition placeholder:text-ink-muted/70 focus-visible:border-accent focus-visible:bg-surface focus-visible:outline-none disabled:cursor-not-allowed"
         />
         <button type="submit" className={buttonPrimary} disabled={!connected || !input.trim()}>
           发送

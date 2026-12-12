@@ -57,6 +57,31 @@
   --color-focus: var(--sc-focus);
 }
 
+/* 消息输入框滚动条：细窄无箭头，避免滚动条按钮遮挡圆角边框（issue #14） */
+.chat-input {
+  scrollbar-width: thin;
+  scrollbar-color: var(--sc-line-strong) transparent;
+}
+
+.chat-input::-webkit-scrollbar {
+  width: 6px;
+}
+
+.chat-input::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+.chat-input::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.chat-input::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: var(--sc-line-strong);
+}
+
 /* 动效已统一迁移到 motion 库（见 src/ui/motion.ts 的共享预设） */
 
 @layer base {

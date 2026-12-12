@@ -143,6 +143,68 @@ describe('App', () => {
     expect(screen.getByText('加密消息')).toBeInTheDocument();
   });
 
+  // 进入已建立的会话，返回消息输入框
+  const enterEstablishedChat = async () => {
+    render(<App />);
+    await waitFor(() => expect(mocks.eventHandler).toBeDefined());
+    completeNameSetup('小明');
+    fireEvent.click(screen.getByRole('button', { name: '创建房间' }));
+    await screen.findByLabelText('消息内容');
+    act(() => {
+      mocks.eventHandler?.({
+        sessionId: 1,
+        seq: 1,
+        kind: 'state',
+        payload: {
+          state: 'established',
+          status: '安全会话已建立',
+          epoch: 0,
+          fingerprint: 'abc',
+          nextRotationUnixMs: Date.now() + 600_000,
+        },
+      });
+    });
+    return screen.getByLabelText('消息内容');
+  };
+
+  it('回车发送，Shift/Alt+Enter 只换行不发送且保留多行内容', async () => {
+    const input = await enterEstablishedChat();
+    mocks.sendMessage.mockClear();
+
+    fireEvent.change(input, { target: { value: '第一行' } });
+    fireEvent.keyDown(input, { key: 'Enter', shiftKey: true });
+    fireEvent.keyDown(input, { key: 'Enter', altKey: true });
+    expect(mocks.sendMessage).not.toHaveBeenCalled();
+
+    fireEvent.change(input, { target: { value: '第一行\n第二行' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() =>
+      expect(mocks.sendMessage).toHaveBeenCalledWith(
+        1,
+        expect.any(String),
+        '第一行\n第二行',
+        undefined,
+      ),
+    );
+  });
+
+  it('输入框随内容增高并最多三行', async () => {
+    const input = await enterEstablishedChat();
+    const textarea = input as HTMLTextAreaElement;
+
+    Object.defineProperty(textarea, 'scrollHeight', { configurable: true, value: 40 });
+    fireEvent.change(textarea, { target: { value: '一行' } });
+    // 40px 内容 + 上下各 1px 边框
+    expect(textarea.style.height).toBe('42px');
+    expect(textarea.style.overflowY).toBe('hidden');
+
+    Object.defineProperty(textarea, 'scrollHeight', { configurable: true, value: 200 });
+    fireEvent.change(textarea, { target: { value: '多行\n多行\n多行\n多行' } });
+    // 三行上限：行高 20px × 3 + 上下内边距 16px + 上下边框 2px
+    expect(textarea.style.height).toBe('78px');
+    expect(textarea.style.overflowY).toBe('auto');
+  });
+
   // 进入已建立的会话并收到一条来自对方的消息，返回该消息的 uid
   const enterChatWithPeerMessage = async (content: string) => {
     render(<App />);
