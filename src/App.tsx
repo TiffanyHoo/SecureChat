@@ -6,7 +6,7 @@ import { NameSetup, loadDisplayName, saveDisplayName } from './components/NameSe
 import { useSession } from './hooks/useSession';
 import { buttonOver, buttonPrimary, buttonSecondary, buttonText } from './ui/ui';
 import { breathPulse, springEnter, springPop, statusRipple } from './ui/motion';
-import { formatCountdown, isConnected, isBusy, quoteSummary } from './store';
+import { isConnected, isBusy, quoteSummary } from './store';
 
 const MESSAGE_MAX_LINES = 3;
 
@@ -22,7 +22,6 @@ export default function App() {
   // 引用回复（issue #13）：仅保存被回复消息的 uid，展示内容从消息列表实时解析
   const [replyToUid, setReplyToUid] = useState<string | null>(null);
   const [copiedFlash, setCopiedFlash] = useState(false);
-  const [now, setNow] = useState(Date.now());
   const {
     state: session,
     createRoom,
@@ -32,17 +31,11 @@ export default function App() {
     sendImage,
     cancelImage,
     sendReaction,
-    rekeyNow,
     requestOver,
     cancelOver,
     respondOver,
     copyRoomCode,
   } = useSession();
-
-  useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, []);
 
   const connected = isConnected(session);
   const busy = isBusy(session);
@@ -161,7 +154,7 @@ export default function App() {
       initial={{ opacity: 0, y: 10 }}
       animate={{ opacity: 1, y: 0 }}
       transition={springEnter}
-      className="grid h-dvh w-full grid-rows-[auto_minmax(0,1fr)_auto_auto] bg-bg font-sans text-ink"
+      className="grid h-dvh w-full grid-rows-[auto_minmax(0,1fr)_auto] bg-bg font-sans text-ink"
       onDragOver={(event) => event.preventDefault()}
       onDrop={(event) => {
         event.preventDefault();
@@ -346,22 +339,6 @@ export default function App() {
         </button>
         </div>
       </form>
-
-      <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-line bg-surface-muted px-4 py-2 text-xs text-ink-muted">
-        <span className="min-w-0 [overflow-wrap:anywhere]">
-          {connected
-            ? `加密纪元 ${session.epoch} · 密钥指纹 ${session.fingerprint} · ${formatCountdown(session.nextRotationUnixMs, now)} 后自动换钥`
-            : '正在建立安全会话…'}
-        </span>
-        <button
-          type="button"
-          className="inline-flex cursor-pointer items-center justify-center whitespace-nowrap rounded-lg border border-line bg-surface px-3 py-1.5 text-xs font-medium text-ink shadow-sm transition hover:bg-surface-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus disabled:pointer-events-none disabled:opacity-50"
-          disabled={!connected || session.rekeying}
-          onClick={() => void rekeyNow()}
-        >
-          {session.rekeying ? '换钥中…' : '立即换钥'}
-        </button>
-      </footer>
     </motion.main>
   );
 }

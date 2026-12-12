@@ -185,7 +185,7 @@ const applySnapshot = (state: SessionState, snapshot: SessionSnapshot): SessionS
     nextRotationUnixMs: snapshot.nextRotationUnixMs,
   };
   return snapshot.state === 'established' && state.connectionState !== 'established'
-    ? withSystem(next, '握手完成，通信已加密。对方名称不会在线路上明文出现。')
+    ? withSystem(next, '已连接，通信已加密。')
     : next;
 };
 
@@ -205,7 +205,7 @@ const applyEvent = (state: SessionState, event: SessionEvent): SessionState => {
         nextRotationUnixMs: payload.nextRotationUnixMs,
       };
       return payload.state === 'established' && state.connectionState !== 'established'
-        ? withSystem(next, '握手完成，通信已加密。对方名称不会在线路上明文出现。')
+        ? withSystem(next, '已连接，通信已加密。')
         : next;
     }
     case 'message':
