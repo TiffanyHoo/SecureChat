@@ -140,7 +140,7 @@ describe('App', () => {
       ),
     );
     expect(input).toHaveValue('');
-    expect(screen.getByText('加密消息')).toBeInTheDocument();
+    expect(screen.getByLabelText('加密消息')).toBeInTheDocument();
   });
 
   // 进入已建立的会话，返回消息输入框
@@ -259,8 +259,9 @@ describe('App', () => {
     await waitFor(() =>
       expect(screen.queryByRole('group', { name: '正在回复' })).not.toBeInTheDocument(),
     );
-    // 引用块与原消息各显示一次原文
-    expect(screen.getAllByText('原消息')).toHaveLength(2);
+    // 引用块与原消息各显示一次原文（消息正文为密文态，通过密文组件的 aria-label 查询）
+    expect(screen.getByRole('button', { name: /原消息/ })).toBeInTheDocument();
+    expect(screen.getByLabelText('原消息')).toBeInTheDocument();
   });
 
   it('在输入框按 Esc 或点击取消回复会清除回复条', async () => {
@@ -305,6 +306,6 @@ describe('App', () => {
     const quote = screen.getByRole('button', { name: /提问/ });
     expect(quote).toHaveTextContent('对方');
     expect(quote).toHaveTextContent('提问');
-    expect(screen.getByText('回答')).toBeInTheDocument();
+    expect(screen.getByLabelText('回答')).toBeInTheDocument();
   });
 });

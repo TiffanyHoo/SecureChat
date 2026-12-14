@@ -12,6 +12,7 @@ import { writeText } from '@tauri-apps/plugin-clipboard-manager';
 import { buttonOver, buttonSecondary } from '../ui/ui';
 import { emojiMaxScale, chipExit, emojiPulse, springEnter, springPop } from '../ui/motion';
 import { quoteSummary, type ChatMessage, type ReactionKey } from '../store';
+import { CipherText, type CipherTextHandle } from './CipherText';
 import { ImageMessage } from './ImageMessage';
 import { ImageViewer } from './ImageViewer';
 
@@ -248,6 +249,8 @@ export function MessageList({
 }: MessageListProps) {
   const listRef = useRef<HTMLOListElement>(null);
   const bubbleRefs = useRef(new Map<string, HTMLDivElement>());
+  // 密文正文的解码/回退句柄；hover 热区是气泡本身而非文本
+  const cipherRefs = useRef(new Map<string, CipherTextHandle>());
   const stickToBottom = useRef(true);
   const [stamped, setStamped] = useState<string[]>([]);
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
@@ -407,6 +410,8 @@ export function MessageList({
                 if (element) bubbleRefs.current.set(message.id, element);
                 else bubbleRefs.current.delete(message.id);
               }}
+              onMouseEnter={() => cipherRefs.current.get(message.id)?.decode()}
+              onMouseLeave={() => cipherRefs.current.get(message.id)?.revert()}
               tabIndex={!mine && message.uid ? 0 : undefined}
               role={!mine && message.uid ? 'group' : undefined}
               aria-label={
@@ -461,7 +466,13 @@ export function MessageList({
                     <QuoteBlock target={quoted} mine={mine} onJump={jumpToMessage} />
                   )}
                   <div className="text-sm leading-relaxed whitespace-pre-wrap select-text [overflow-wrap:anywhere]">
-                    {message.content}
+                    <CipherText
+                      ref={(handle) => {
+                        if (handle) cipherRefs.current.set(message.id, handle);
+                        else cipherRefs.current.delete(message.id);
+                      }}
+                      text={message.content}
+                    />
                   </div>
                 </>
               )}

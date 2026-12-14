@@ -84,6 +84,41 @@
 
 /* 动效已统一迁移到 motion 库（见 src/ui/motion.ts 的共享预设） */
 
+/* 密文消息逐字 span（src/components/CipherText.tsx）：
+   原始字符（.cipher-orig）常驻流内占位，密文字符（.cipher-glyph）绝对定位覆盖显示，
+   明暗两态逐字符等宽，解码全程文本与气泡尺寸零变化 */
+.cipher-char {
+  position: relative;
+  white-space: pre;
+}
+
+/* 密文/翻滚态隐藏原始字符；仅明文态显示。外层保持继承色专供密文字符使用 */
+.cipher-orig {
+  color: transparent;
+}
+
+.cipher-char[data-state='plain'] .cipher-orig {
+  color: inherit;
+}
+
+/* 密文字符层：居中覆盖、不可交互（避免溢出部分成为 hover 命中区导致解码/回退振荡）、
+   不可选中（避免复制时把原文与密文两层拼在一起） */
+.cipher-glyph {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+  opacity: 0.55;
+  pointer-events: none;
+  user-select: none;
+}
+
+.cipher-char[data-state='plain'] .cipher-glyph {
+  display: none;
+}
+
 @layer base {
   html,
   body,

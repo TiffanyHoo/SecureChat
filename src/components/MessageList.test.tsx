@@ -276,7 +276,7 @@ describe('MessageList 右键回应面板', () => {
   it('自己的消息不打开回应面板', () => {
     renderList([{ ...baseMessage, kind: 'mine' }]);
 
-    fireEvent.contextMenu(screen.getByText(baseMessage.content));
+    fireEvent.contextMenu(screen.getByLabelText(baseMessage.content));
 
     expect(screen.queryByRole('group', { name: '添加回应' })).not.toBeInTheDocument();
   });
@@ -379,7 +379,7 @@ describe('MessageList 引用回复', () => {
     const quote = screen.getByRole('button', { name: /需要被回复的原消息/ });
     expect(quote).toHaveTextContent('对方');
     expect(quote).toHaveTextContent('需要被回复的原消息');
-    expect(screen.getByText('这是回复')).toBeInTheDocument();
+    expect(screen.getByLabelText('这是回复')).toBeInTheDocument();
   });
 
   it('引用图片时显示占位文本，引用本地不存在的消息时提示不可用', () => {
