@@ -3,6 +3,7 @@ mod bridge;
 mod commands;
 mod desktop;
 mod diag_log;
+mod preview;
 mod updater;
 
 use tauri::Manager;
@@ -14,6 +15,7 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(commands::AppState::default())
+        .manage(preview::PreviewState::default())
         .invoke_handler(tauri::generate_handler![
             commands::create_room,
             commands::join_room,
@@ -23,6 +25,9 @@ pub fn run() {
             commands::send_image,
             commands::cancel_image,
             commands::get_attachment,
+            commands::open_image_preview,
+            commands::get_preview_image,
+            commands::close_image_preview,
             commands::send_reaction,
             commands::rekey_now,
             commands::send_over,

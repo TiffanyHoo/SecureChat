@@ -34,6 +34,7 @@ pub fn spawn(
                     .lock()
                     .unwrap_or_else(|error| error.into_inner()) = status;
             }
+            let session_ended = matches!(event, ConnectionEvent::Disconnected { .. });
             match &event {
                 ConnectionEvent::Message { from, .. } => desktop::notify_incoming(&app, from),
                 ConnectionEvent::AttachmentStarted {
@@ -51,6 +52,9 @@ pub fn spawn(
                     payload,
                 },
             );
+            if session_ended {
+                crate::preview::close(&app);
+            }
         }
         attachments.clear();
     });

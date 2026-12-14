@@ -46,10 +46,12 @@ impl AppState {
         Ok(())
     }
 
-    fn install(&self, session: Arc<Session>) {
+    fn install(&self, app: &AppHandle, session: Arc<Session>) {
         if let Some(previous) = lock(&self.current).replace(session) {
             previous.attachments.clear();
         }
+        // 新会话开始时旧会话的图片预览已无意义
+        crate::preview::close(app);
     }
 
     fn get(&self, session_id: u64) -> Result<Arc<Session>, String> {
@@ -165,18 +167,21 @@ pub async fn create_room(
     *lock(&events.status) = format!("房间已创建，正在监听端口 {port}，等待对方加入…");
     let attachments = Arc::new(AttachmentStore::default());
     bridge::spawn(
-        app,
+        app.clone(),
         session_id,
         Arc::clone(&events),
         Arc::clone(&attachments),
         receiver,
     );
-    state.install(Arc::new(Session {
-        id: session_id,
-        connection,
-        events,
-        attachments,
-    }));
+    state.install(
+        &app,
+        Arc::new(Session {
+            id: session_id,
+            connection,
+            events,
+            attachments,
+        }),
+    );
     Ok(CreateRoomResult {
         session_id,
         room_code,
@@ -212,18 +217,21 @@ pub async fn join_room(
     let connection = Arc::new(connection);
     let attachments = Arc::new(AttachmentStore::default());
     bridge::spawn(
-        app,
+        app.clone(),
         session_id,
         Arc::clone(&events),
         Arc::clone(&attachments),
         receiver,
     );
-    state.install(Arc::new(Session {
-        id: session_id,
-        connection,
-        events,
-        attachments,
-    }));
+    state.install(
+        &app,
+        Arc::new(Session {
+            id: session_id,
+            connection,
+            events,
+            attachments,
+        }),
+    );
     Ok(JoinRoomResult { session_id })
 }
 
@@ -248,6 +256,7 @@ pub fn get_snapshot(state: State<'_, AppState>) -> SessionSnapshot {
 
 #[tauri::command]
 pub async fn disconnect(
+    app: AppHandle,
     state: State<'_, AppState>,
     session_id: u64,
     reason: Option<String>,
@@ -259,6 +268,7 @@ pub async fn disconnect(
         .await
         .map_err(to_message);
     session.attachments.clear();
+    crate::preview::close(&app);
     result
 }
 
@@ -344,6 +354,36 @@ pub fn get_attachment(
         .take(&attachment_id)
         .ok_or_else(|| "图片不存在或已释放".to_string())?;
     Ok(tauri::ipc::Response::new(stored.bytes))
+}
+
+#[tauri::command]
+pub fn open_image_preview(app: AppHandle, request: tauri::ipc::Request<'_>) -> Result<(), String> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err("预览请求必须使用原始字节载荷".into());
+    };
+    if bytes.is_empty() {
+        return Err("图片内容为空".into());
+    }
+    // 同步命令运行在 IPC 回调线程（Windows 下为主线程），在此直接创建窗口会让
+    // 新窗口停在白屏且不响应关闭；把窗口创建挪到异步任务里执行。
+    let bytes = bytes.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Err(error) = crate::preview::open(&app, bytes) {
+            eprintln!("failed to open image preview: {error}");
+        }
+    });
+    Ok(())
+}
+
+#[tauri::command]
+pub fn get_preview_image(app: AppHandle) -> Result<tauri::ipc::Response, String> {
+    let bytes = crate::preview::snapshot(&app).ok_or_else(|| "预览图片不存在".to_string())?;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+#[tauri::command]
+pub fn close_image_preview(app: AppHandle) {
+    crate::preview::close(&app);
 }
 
 #[tauri::command]

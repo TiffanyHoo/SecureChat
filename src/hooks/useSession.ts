@@ -9,6 +9,7 @@ import {
   type SessionAction,
   type SessionState,
 } from '../store';
+import { sniffImageMime } from '../lib/image';
 import type {
   AttachmentReadyPayload,
   CreateRoomParams,
@@ -20,35 +21,6 @@ const errorMessage = (error: unknown) => (error instanceof Error ? error.message
 const wait = (milliseconds: number) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
-
-const startsWithBytes = (bytes: Uint8Array, signature: number[]) =>
-  signature.every((value, index) => bytes[index] === value);
-
-const sniffImageMime = (bytes: Uint8Array) => {
-  if (startsWithBytes(bytes, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) {
-    return 'image/png';
-  }
-  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
-    return 'image/jpeg';
-  }
-  if (startsWithBytes(bytes, [0x47, 0x49, 0x46, 0x38])) {
-    return 'image/gif';
-  }
-  if (
-    bytes.length >= 12 &&
-    bytes[0] === 0x52 &&
-    bytes[1] === 0x49 &&
-    bytes[2] === 0x46 &&
-    bytes[3] === 0x46 &&
-    bytes[8] === 0x57 &&
-    bytes[9] === 0x45 &&
-    bytes[10] === 0x42 &&
-    bytes[11] === 0x50
-  ) {
-    return 'image/webp';
-  }
-  return '';
-};
 
 const revokeAttachmentUrls = (messages: ChatMessage[]) => {
   for (const message of messages) {
@@ -301,6 +273,20 @@ export function useSession() {
     [dispatch],
   );
 
+  // 独立预览窗口（issue #20）：主窗口把 Blob 读出为字节交给 Rust，预览窗口自行取字节
+  const openImagePreview = useCallback(
+    async (url: string) => {
+      try {
+        const response = await fetch(url);
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        await api.openImagePreview(bytes);
+      } catch (error) {
+        dispatch({ type: 'command-error', message: `打开图片预览失败：${errorMessage(error)}` });
+      }
+    },
+    [dispatch],
+  );
+
   const cancelImage = useCallback(
     async (uid: string) => {
       const current = stateRef.current;
@@ -396,6 +382,7 @@ export function useSession() {
     disconnect,
     sendMessage,
     sendImage,
+    openImagePreview,
     cancelImage,
     sendReaction,
     rekeyNow,

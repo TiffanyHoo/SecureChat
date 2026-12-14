@@ -14,7 +14,6 @@ import { emojiMaxScale, chipExit, emojiPulse, springEnter, springPop } from '../
 import { quoteSummary, type ChatMessage, type ReactionKey } from '../store';
 import { CipherText, type CipherTextHandle } from './CipherText';
 import { ImageMessage } from './ImageMessage';
-import { ImageViewer } from './ImageViewer';
 
 interface MessageListProps {
   messages: ChatMessage[];
@@ -22,6 +21,7 @@ interface MessageListProps {
   onToggleReaction: (uid: string, reaction: ReactionKey) => void;
   onCancelImage?: (uid: string) => void;
   onReply?: (uid: string) => void;
+  onOpenImage?: (url: string) => void;
 }
 
 const REACTION_EMOJI: Record<ReactionKey, string> = {
@@ -246,6 +246,7 @@ export function MessageList({
   onToggleReaction,
   onCancelImage,
   onReply,
+  onOpenImage,
 }: MessageListProps) {
   const listRef = useRef<HTMLOListElement>(null);
   const bubbleRefs = useRef(new Map<string, HTMLDivElement>());
@@ -255,7 +256,6 @@ export function MessageList({
   const [stamped, setStamped] = useState<string[]>([]);
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
   const [activeReactionId, setActiveReactionId] = useState<string | null>(null);
-  const [viewerUrl, setViewerUrl] = useState<string | null>(null);
   // 记录上一帧每条消息的 copythat 状态：新增时触发印章（本地/远端一致），取消不触发
   const copythatState = useRef(new Map<string, boolean>());
   const activeReactionMessage =
@@ -455,7 +455,7 @@ export function MessageList({
                   <ImageMessage
                     message={message}
                     mine={mine}
-                    onOpen={setViewerUrl}
+                    onOpen={(url) => onOpenImage?.(url)}
                     onCancel={onCancelImage ?? (() => {})}
                     onLoad={followBottom}
                   />
@@ -547,7 +547,6 @@ export function MessageList({
         onClose={() => setActiveReactionId(null)}
         onReaction={handleReaction}
       />
-      <ImageViewer url={viewerUrl} onClose={() => setViewerUrl(null)} />
     </>
   );
 }

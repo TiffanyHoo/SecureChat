@@ -42,6 +42,8 @@ export const cancelImage = (sessionId: number, uid: string) =>
   invoke<void>('cancel_image', { sessionId, uid });
 export const getAttachment = (sessionId: number, attachmentId: string) =>
   invoke<ArrayBuffer>('get_attachment', { sessionId, attachmentId });
+export const openImagePreview = (bytes: Uint8Array) =>
+  invoke<void>('open_image_preview', bytes);
 export const sendReaction = (sessionId: number, uid: string, reaction: string) =>
   invoke<void>('send_reaction', { sessionId, uid, reaction });
 export const rekeyNow = (sessionId: number) =>

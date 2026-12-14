@@ -29,6 +29,7 @@ export default function App() {
     disconnect,
     sendMessage,
     sendImage,
+    openImagePreview,
     cancelImage,
     sendReaction,
     requestOver,
@@ -240,6 +241,7 @@ export default function App() {
         onRespondOver={(accept) => void respondOver(accept)}
         onToggleReaction={(uid, reaction) => void sendReaction(uid, reaction)}
         onCancelImage={(uid) => void cancelImage(uid)}
+        onOpenImage={(url) => void openImagePreview(url)}
         onReply={(uid) => {
           setReplyToUid(uid);
           messageInputRef.current?.focus();

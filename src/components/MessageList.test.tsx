@@ -190,20 +190,25 @@ describe('MessageList 图片消息', () => {
     },
   };
 
-  it('渲染图片并可打开/关闭全屏预览', async () => {
-    renderList([imageMessage]);
+  it('点击已就绪的图片时交由外部打开独立预览窗口', () => {
+    const onOpenImage = vi.fn();
+    render(
+      <MessageList
+        messages={[imageMessage]}
+        onRespondOver={() => {}}
+        onToggleReaction={() => {}}
+        onOpenImage={onOpenImage}
+      />,
+    );
     expect(screen.getByRole('img', { name: '来自 对方 的图片' })).toHaveAttribute(
       'src',
       'blob:image',
     );
 
     fireEvent.click(screen.getByRole('button', { name: '查看图片' }));
-    expect(screen.getByRole('dialog', { name: '图片预览' })).toBeInTheDocument();
 
-    fireEvent.keyDown(window, { key: 'Escape' });
-    await waitFor(() =>
-      expect(screen.getByRole('dialog', { name: '图片预览' })).toHaveStyle({ opacity: 0 }),
-    );
+    expect(onOpenImage).toHaveBeenCalledWith('blob:image');
+    expect(screen.queryByRole('dialog', { name: '图片预览' })).not.toBeInTheDocument();
   });
 
   it('发送中的图片显示取消按钮并回调 uid', () => {

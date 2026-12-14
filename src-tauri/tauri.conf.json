@@ -24,7 +24,7 @@
     "security": {
       "csp": {
         "default-src": "'self'",
-        "connect-src": "ipc: http://ipc.localhost",
+        "connect-src": "ipc: http://ipc.localhost blob:",
         "img-src": "'self' asset: http://asset.localhost data: blob:"
       }
     }

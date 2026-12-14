@@ -56,10 +56,22 @@ pub fn setup(app: &App) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 pub fn handle_window_event(window: &tauri::Window, event: &WindowEvent) {
+    // 预览窗口是独立窗口：关闭时释放图片字节，不隐藏到托盘
+    if window.label() == crate::preview::LABEL {
+        if matches!(
+            event,
+            WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed
+        ) {
+            crate::preview::clear(window.app_handle());
+        }
+        return;
+    }
     match event {
         WindowEvent::CloseRequested { api, .. } => {
             api.prevent_close();
             let _ = window.hide();
+            // 主窗口隐藏到托盘后预览窗口不再有意义
+            crate::preview::close(window.app_handle());
             if !TRAY_TIP_SHOWN.swap(true, Ordering::Relaxed) {
                 let _ = window
                     .app_handle()

@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "image-preview",
+  "description": "SChat image preview window capabilities",
+  "windows": ["image-preview"],
+  "permissions": ["core:default"]
+}
