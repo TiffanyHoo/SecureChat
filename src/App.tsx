@@ -274,7 +274,8 @@ export default function App() {
             </button>
           </div>
         )}
-        <div className="flex gap-2">
+        {/* 按钮与输入框底部对齐，输入框增高时按钮保持自身高度（issue #14） */}
+        <div className="flex items-end gap-2">
         <button
           type="button"
           className={`${buttonSecondary} px-3`}
