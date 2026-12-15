@@ -76,7 +76,10 @@ pub fn spawn(
 /// 本地主动断开不提醒；其余区分对方断开与异常掉线，文案不含消息内容
 fn disconnect_notify_body(reason: &str) -> Option<String> {
     match reason {
-        "本地主动断开" | "OVER 结束" | "应用退出" | "local disconnect"
+        "本地主动断开"
+        | "OVER 结束"
+        | "应用退出"
+        | "local disconnect"
         | "connection handle dropped" => None,
         "peer ended the session" => Some("对方已断开安全会话".into()),
         _ => Some(format!("连接异常断开：{reason}")),
@@ -285,7 +288,13 @@ mod tests {
 
     #[test]
     fn local_disconnects_do_not_notify() {
-        for reason in ["本地主动断开", "OVER 结束", "应用退出", "local disconnect", "connection handle dropped"] {
+        for reason in [
+            "本地主动断开",
+            "OVER 结束",
+            "应用退出",
+            "local disconnect",
+            "connection handle dropped",
+        ] {
             assert!(disconnect_notify_body(reason).is_none(), "{reason}");
         }
     }
