@@ -253,6 +253,9 @@ export function MessageList({
   // 密文正文的解码/回退句柄；hover 热区是气泡本身而非文本
   const cipherRefs = useRef(new Map<string, CipherTextHandle>());
   const stickToBottom = useRef(true);
+  // 已渲染过的消息 id：用于识别新到达的消息（issue #16）
+  const seenMessageIds = useRef(new Set<string>());
+  const [unseenCount, setUnseenCount] = useState(0);
   const [stamped, setStamped] = useState<string[]>([]);
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
   const [activeReactionId, setActiveReactionId] = useState<string | null>(null);
@@ -267,8 +270,27 @@ export function MessageList({
     ? (bubbleRefs.current.get(activeReactionId) ?? null)
     : null;
 
+  // 贴底时跟随新消息；翻阅历史时只累计对方新消息数，不打断滚动（issue #16）
   useEffect(() => {
     const list = listRef.current;
+    const seen = seenMessageIds.current;
+    if (messages.length === 0) {
+      // 会话结束或切换会清空消息，未读计数一并重置
+      seen.clear();
+      stickToBottom.current = true;
+      setUnseenCount(0);
+      return;
+    }
+    const fresh = messages.filter((message) => !seen.has(message.id));
+    for (const message of messages) seen.add(message.id);
+    if (fresh.some((message) => message.kind === 'mine')) {
+      // 自己发送的消息总是回到最新位置
+      stickToBottom.current = true;
+      setUnseenCount(0);
+    } else if (!stickToBottom.current) {
+      const inbound = fresh.filter((message) => message.kind === 'theirs').length;
+      if (inbound > 0) setUnseenCount((count) => count + inbound);
+    }
     if (list && stickToBottom.current) list.scrollTop = list.scrollHeight;
   }, [messages]);
 
@@ -318,6 +340,15 @@ export function MessageList({
     if (list && stickToBottom.current) list.scrollTop = list.scrollHeight;
   };
 
+  // 点击「N 条新消息」：平滑滚回最新并清零（滚动过渡由容器 scroll-behavior 负责）
+  const jumpToLatest = () => {
+    const list = listRef.current;
+    if (!list) return;
+    stickToBottom.current = true;
+    list.scrollTop = list.scrollHeight;
+    setUnseenCount(0);
+  };
+
   // 点击引用块：滚动到原消息并短暂高亮
   const jumpToMessage = (target: ChatMessage) => {
     bubbleRefs.current.get(target.id)?.scrollIntoView?.({ block: 'center' });
@@ -332,18 +363,22 @@ export function MessageList({
 
   return (
     <>
-      <ol
-        ref={listRef}
-        className="m-0 flex min-h-0 list-none flex-col overflow-x-clip overflow-y-auto px-3 pb-2.5 pt-4 [scrollbar-gutter:stable] [scroll-behavior:smooth]"
-        aria-label="聊天记录"
-        aria-live="polite"
-        aria-relevant="additions"
-        role="list"
-        onScroll={(event) => {
-          const list = event.currentTarget;
-          stickToBottom.current = list.scrollHeight - list.scrollTop - list.clientHeight < 32;
-        }}
-      >
+      <div className="relative flex min-h-0 flex-col">
+        <ol
+          ref={listRef}
+          className="m-0 flex min-h-0 flex-1 list-none flex-col overflow-x-clip overflow-y-auto px-3 pb-2.5 pt-4 [scrollbar-gutter:stable] [scroll-behavior:smooth]"
+          aria-label="聊天记录"
+          aria-live="polite"
+          aria-relevant="additions"
+          role="list"
+          onScroll={(event) => {
+            const list = event.currentTarget;
+            const nearBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 32;
+            stickToBottom.current = nearBottom;
+            // 回到底部后隐藏「新消息」提示
+            if (nearBottom) setUnseenCount(0);
+          }}
+        >
       {messages.map((message, index) => {
         if (message.kind === 'system') {
           return (
@@ -540,7 +575,38 @@ export function MessageList({
           </motion.li>
         );
       })}
-      </ol>
+        </ol>
+        {/* 翻阅历史时的新消息提示：始终悬浮在列表底部居中（issue #16） */}
+        <AnimatePresence>
+          {unseenCount > 0 && (
+            <motion.button
+              key="jump-to-latest"
+              type="button"
+              initial={{ opacity: 0, y: 10, scale: 0.9 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 8, scale: 0.95, transition: chipExit }}
+              transition={springPop}
+              onClick={jumpToLatest}
+              aria-label={`跳转到最新消息，${unseenCount} 条新消息`}
+              className="absolute inset-x-0 bottom-3 z-20 mx-auto flex w-fit cursor-pointer items-center gap-1 rounded-full border border-line bg-surface px-3 py-1.5 text-xs font-medium text-accent shadow-lg motion-safe:transition hover:bg-surface-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
+            >
+              <svg
+                viewBox="0 0 24 24"
+                aria-hidden="true"
+                className="size-3.5"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <path d="m6 9 6 6 6-6" />
+              </svg>
+              {unseenCount} 条新消息
+            </motion.button>
+          )}
+        </AnimatePresence>
+      </div>
       <ReactionPanel
         message={activeReactionMessage}
         referenceElement={activeReferenceElement}

@@ -432,6 +432,125 @@ describe('MessageList 引用回复', () => {
   });
 });
 
+describe('MessageList 新消息提示', () => {
+  const scrolledUpList = () => {
+    const list = screen.getByRole('list', { name: '聊天记录' });
+    Object.defineProperties(list, {
+      scrollHeight: { configurable: true, value: 600 },
+      clientHeight: { configurable: true, value: 200 },
+    });
+    list.scrollTop = 0;
+    fireEvent.scroll(list);
+    return list;
+  };
+
+  it('翻阅历史时收到的对方消息累加计数，点击后回到最新并清除提示', async () => {
+    const { rerender } = renderList([baseMessage]);
+    const list = scrolledUpList();
+
+    const second = messageAt('m2', 60_000, { content: '新消息一' });
+    rerender(
+      <MessageList
+        messages={[baseMessage, second]}
+        onRespondOver={() => {}}
+        onToggleReaction={() => {}}
+      />,
+    );
+    expect(screen.getByRole('button', { name: '跳转到最新消息，1 条新消息' })).toHaveTextContent(
+      '1 条新消息',
+    );
+
+    const third = messageAt('m3', 120_000, { content: '新消息二' });
+    rerender(
+      <MessageList
+        messages={[baseMessage, second, third]}
+        onRespondOver={() => {}}
+        onToggleReaction={() => {}}
+      />,
+    );
+    const jump = screen.getByRole('button', { name: '跳转到最新消息，2 条新消息' });
+    expect(jump).toHaveTextContent('2 条新消息');
+
+    fireEvent.click(jump);
+
+    expect(list.scrollTop).toBe(600);
+    // jsdom 中退出动画不会真正移除节点，以不可见作为提示已消失的判定
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /条新消息/ })).not.toBeVisible(),
+    );
+  });
+
+  it('贴底时收到新消息不显示提示，并继续跟随底部', () => {
+    const { rerender } = renderList([baseMessage]);
+    const list = screen.getByRole('list', { name: '聊天记录' });
+    Object.defineProperty(list, 'scrollHeight', { configurable: true, value: 600 });
+
+    rerender(
+      <MessageList
+        messages={[baseMessage, messageAt('m2', 60_000)]}
+        onRespondOver={() => {}}
+        onToggleReaction={() => {}}
+      />,
+    );
+
+    expect(screen.queryByRole('button', { name: /条新消息/ })).not.toBeInTheDocument();
+    expect(list.scrollTop).toBe(600);
+  });
+
+  it('翻阅历史时自己发送消息仍回到最新并清除提示', async () => {
+    const { rerender } = renderList([baseMessage]);
+    const list = scrolledUpList();
+
+    const second = messageAt('m2', 60_000, { content: '新消息一' });
+    rerender(
+      <MessageList
+        messages={[baseMessage, second]}
+        onRespondOver={() => {}}
+        onToggleReaction={() => {}}
+      />,
+    );
+    expect(screen.getByRole('button', { name: /1 条新消息/ })).toBeInTheDocument();
+
+    rerender(
+      <MessageList
+        messages={[
+          baseMessage,
+          second,
+          messageAt('m3', 120_000, { kind: 'mine', sender: '我', content: '我的回复' }),
+        ]}
+        onRespondOver={() => {}}
+        onToggleReaction={() => {}}
+      />,
+    );
+
+    expect(list.scrollTop).toBe(600);
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /条新消息/ })).not.toBeVisible(),
+    );
+  });
+
+  it('会话清空后重置未读计数', async () => {
+    const { rerender } = renderList([baseMessage]);
+    scrolledUpList();
+
+    rerender(
+      <MessageList
+        messages={[baseMessage, messageAt('m2', 60_000)]}
+        onRespondOver={() => {}}
+        onToggleReaction={() => {}}
+      />,
+    );
+    expect(screen.getByRole('button', { name: /1 条新消息/ })).toBeInTheDocument();
+
+    rerender(
+      <MessageList messages={[]} onRespondOver={() => {}} onToggleReaction={() => {}} />,
+    );
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /条新消息/ })).not.toBeVisible(),
+    );
+  });
+});
+
 describe('MessageList 回应后的滚动', () => {
   const reactedMessage = {
     ...baseMessage,
