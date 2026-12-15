@@ -26,6 +26,7 @@ pub fn spawn(
     mut receiver: mpsc::UnboundedReceiver<ConnectionEvent>,
 ) {
     tauri::async_runtime::spawn(async move {
+        let mut session_over = false;
         while let Some(event) = receiver.recv().await {
             let seq = events.seq.fetch_add(1, Ordering::Relaxed) + 1;
             if let Some(status) = status_for(&event) {
@@ -40,6 +41,18 @@ pub fn spawn(
                 ConnectionEvent::AttachmentStarted {
                     direction, from, ..
                 } if direction == "inbound" => desktop::notify_incoming(&app, from),
+                ConnectionEvent::Established { .. } => {
+                    desktop::notify_connection(&app, "安全会话已建立");
+                }
+                ConnectionEvent::Over { .. } => session_over = true,
+                ConnectionEvent::Disconnected { reason } => {
+                    // OVER 流程已有独立处理，避免重复打扰；本地主动断开无需提醒
+                    if !session_over {
+                        if let Some(body) = disconnect_notify_body(reason) {
+                            desktop::notify_connection(&app, &body);
+                        }
+                    }
+                }
                 _ => {}
             }
             let (kind, payload) = convert(event, &attachments);
@@ -58,6 +71,16 @@ pub fn spawn(
         }
         attachments.clear();
     });
+}
+
+/// 本地主动断开不提醒；其余区分对方断开与异常掉线，文案不含消息内容
+fn disconnect_notify_body(reason: &str) -> Option<String> {
+    match reason {
+        "本地主动断开" | "OVER 结束" | "应用退出" | "local disconnect"
+        | "connection handle dropped" => None,
+        "peer ended the session" => Some("对方已断开安全会话".into()),
+        _ => Some(format!("连接异常断开：{reason}")),
+    }
 }
 
 fn status_for(event: &ConnectionEvent) -> Option<String> {
@@ -258,6 +281,25 @@ mod tests {
         );
         assert_eq!(kind, "message");
         assert_eq!(payload["replyTo"], json!("uid-1"));
+    }
+
+    #[test]
+    fn local_disconnects_do_not_notify() {
+        for reason in ["本地主动断开", "OVER 结束", "应用退出", "local disconnect", "connection handle dropped"] {
+            assert!(disconnect_notify_body(reason).is_none(), "{reason}");
+        }
+    }
+
+    #[test]
+    fn peer_and_error_disconnects_are_distinguished() {
+        assert_eq!(
+            disconnect_notify_body("peer ended the session").as_deref(),
+            Some("对方已断开安全会话")
+        );
+        assert_eq!(
+            disconnect_notify_body("operation timed out: connection dead timeout").as_deref(),
+            Some("连接异常断开：operation timed out: connection dead timeout")
+        );
     }
 
     #[test]

@@ -117,6 +117,23 @@ pub fn notify_incoming(app: &AppHandle, sender: &str) {
     play_message_sound();
 }
 
+/// 连接状态变化的系统通知：前台聚焦时不弹，点击唤起主窗口由 setup 的 on_action 统一处理
+pub fn notify_connection(app: &AppHandle, body: &str) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    if window.is_focused().unwrap_or(true) {
+        return;
+    }
+    let _ = window.request_user_attention(Some(UserAttentionType::Informational));
+    let _ = app
+        .notification()
+        .builder()
+        .title(BASE_TITLE)
+        .body(body)
+        .show();
+}
+
 fn reset_notifications(app: &AppHandle) {
     UNREAD.store(0, Ordering::Relaxed);
     if let Some(window) = app.get_webview_window("main") {
