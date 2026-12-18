@@ -5,7 +5,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use securechat_core::protocol::{
     decode_frame, read_frame, write_frame, ChatMessage, Frame, FrameType, OverMessage,
-    ProfileMessage, HEADER_SIZE, MAX_PAYLOAD_SIZE,
+    ProfileMessage, RecallMessage, HEADER_SIZE, MAX_PAYLOAD_SIZE,
 };
 use securechat_core::{
     candidate_host_ips, create_room_code, generate_psk, parse_room_code, psk_to_text,
@@ -67,7 +67,7 @@ fn invalid_frames_are_rejected() {
         bytes[4] = FrameType::Data as u8;
         assert!(matches!(decode_frame(&bytes), Err(Error::InvalidFrame(_))));
     }
-    for frame_type in [0_u8, 14, 255] {
+    for frame_type in [0_u8, 15, 255] {
         let mut bytes = vec![0_u8; HEADER_SIZE];
         bytes[..4].copy_from_slice(&(HEADER_SIZE as u32).to_be_bytes());
         bytes[4] = frame_type;
@@ -112,6 +112,23 @@ fn json_payloads_match_dotnet_camel_case() {
         r#"{"kind":"request"}"#
     );
     assert!(serde_json::from_slice::<ChatMessage>(b"not-json").is_err());
+}
+
+#[test]
+fn recall_frame_type_and_payload_round_trip() {
+    assert_eq!(u8::from(FrameType::Recall), 14);
+    assert_eq!(FrameType::try_from(14).unwrap(), FrameType::Recall);
+    let frame = Frame::new(FrameType::Recall, 2, b"{}".to_vec()).unwrap();
+    let (decoded, used) = decode_frame(&frame.encode().unwrap()).unwrap().unwrap();
+    assert_eq!(used, HEADER_SIZE + 2);
+    assert_eq!(decoded.frame_type, FrameType::Recall);
+    assert_eq!(
+        serde_json::to_string(&RecallMessage {
+            uid: "uid-1".into()
+        })
+        .unwrap(),
+        r#"{"uid":"uid-1"}"#
+    );
 }
 
 #[test]

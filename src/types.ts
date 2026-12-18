@@ -101,6 +101,7 @@ export type SessionEvent = EventEnvelope &
     | { kind: 'key-rotated'; payload: KeyPayload }
     | { kind: 'over'; payload: { kind: OverKind } }
     | { kind: 'reaction'; payload: { uid: string; reaction: string } }
+    | { kind: 'recall'; payload: { uid: string } }
     | { kind: 'attachment-started'; payload: AttachmentStartedPayload }
     | { kind: 'attachment-progress'; payload: AttachmentProgressPayload }
     | { kind: 'attachment-sent'; payload: { uid: string } }

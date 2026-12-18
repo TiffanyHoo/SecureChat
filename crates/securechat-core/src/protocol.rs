@@ -23,6 +23,7 @@ pub enum FrameType {
     AttachmentMeta = 11,
     AttachmentChunk = 12,
     AttachmentAbort = 13,
+    Recall = 14,
 }
 
 impl TryFrom<u8> for FrameType {
@@ -43,6 +44,7 @@ impl TryFrom<u8> for FrameType {
             11 => Ok(Self::AttachmentMeta),
             12 => Ok(Self::AttachmentChunk),
             13 => Ok(Self::AttachmentAbort),
+            14 => Ok(Self::Recall),
             _ => Err(Error::InvalidFrame(format!("unknown frame type {value}"))),
         }
     }
@@ -175,6 +177,12 @@ pub struct ChatMessage {
 pub struct ReactionMessage {
     pub uid: String,
     pub reaction: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecallMessage {
+    pub uid: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

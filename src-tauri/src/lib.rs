@@ -29,6 +29,7 @@ pub fn run() {
             commands::get_preview_image,
             commands::close_image_preview,
             commands::send_reaction,
+            commands::recall_message,
             commands::rekey_now,
             commands::send_over,
             updater::check_update,

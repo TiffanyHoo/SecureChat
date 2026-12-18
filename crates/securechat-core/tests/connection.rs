@@ -151,6 +151,20 @@ async fn next_reaction(events: &mut mpsc::UnboundedReceiver<ConnectionEvent>) ->
     .expect("reaction timeout")
 }
 
+async fn next_recall(events: &mut mpsc::UnboundedReceiver<ConnectionEvent>) -> String {
+    timeout(Duration::from_secs(5), async {
+        loop {
+            if let ConnectionEvent::Recall { uid } =
+                events.recv().await.expect("event channel closed")
+            {
+                return uid;
+            }
+        }
+    })
+    .await
+    .expect("recall timeout")
+}
+
 async fn next_over(events: &mut mpsc::UnboundedReceiver<ConnectionEvent>) -> String {
     timeout(Duration::from_secs(5), async {
         loop {
@@ -396,6 +410,37 @@ async fn reaction_targets_peer_message_uid() {
         next_reaction(&mut pair.server_events).await,
         ("msg-42".into(), "copythat".into())
     );
+    pair.client.disconnect().await.unwrap();
+    pair.server.disconnect().await.unwrap();
+}
+
+#[tokio::test]
+async fn recall_only_applies_to_messages_sent_by_peer() {
+    let mut pair = establish_pair().await;
+    pair.client
+        .send_message("msg-1", "待撤回的消息")
+        .await
+        .unwrap();
+    assert_eq!(
+        next_message(&mut pair.server_events).await.1,
+        "待撤回的消息"
+    );
+
+    // 对方不能撤回监听方自己发送的消息
+    pair.server
+        .send_message("server-1", "监听方消息")
+        .await
+        .unwrap();
+    assert_eq!(next_message(&mut pair.client_events).await.1, "监听方消息");
+    pair.client.recall_message("server-1").await.unwrap();
+    // 合法撤回紧跟在非法撤回之后，收到的应是合法消息的 uid
+    pair.client.recall_message("msg-1").await.unwrap();
+    assert_eq!(next_recall(&mut pair.server_events).await, "msg-1");
+
+    // 重复撤回不再触发事件，连接继续可用
+    pair.client.recall_message("msg-1").await.unwrap();
+    pair.client.send_message("msg-2", "后续消息").await.unwrap();
+    assert_eq!(next_message(&mut pair.server_events).await.1, "后续消息");
     pair.client.disconnect().await.unwrap();
     pair.server.disconnect().await.unwrap();
 }

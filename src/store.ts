@@ -94,7 +94,6 @@ export type SessionAction =
       type: 'session-started';
       sessionId: number;
       status: string;
-      systemMessage: string;
       roomCode?: string;
     }
   | { type: 'event'; event: SessionEvent }
@@ -125,6 +124,7 @@ export type SessionAction =
   | { type: 'rekeying'; value: boolean }
   | { type: 'copied'; ok: boolean }
   | { type: 'toggle-reaction'; uid: string; reaction: string }
+  | { type: 'recall'; uid: string }
   | { type: 'local-disconnected' };
 
 const toggleReaction = (messages: ChatMessage[], uid: string, reaction: string, self: boolean) =>
@@ -140,6 +140,21 @@ const toggleReaction = (messages: ChatMessage[], uid: string, reaction: string, 
           : [...reactions, { reaction, self }],
     };
   });
+
+const replaceWithRecall = (
+  messages: ChatMessage[],
+  uid: string,
+  kind: 'mine' | 'theirs',
+  content: string,
+): ChatMessage[] => {
+  let changed = false;
+  const next = messages.map((message) => {
+    if (message.uid !== uid || message.kind !== kind) return message;
+    changed = true;
+    return { id: message.id, kind: 'system' as const, content };
+  });
+  return changed ? next : messages;
+};
 
 const updateAttachment = (
   messages: ChatMessage[],
@@ -229,22 +244,25 @@ const applyEvent = (state: SessionState, event: SessionEvent): SessionState => {
         ...current,
         messages: toggleReaction(current.messages, event.payload.uid, event.payload.reaction, false),
       };
+    case 'recall':
+      return {
+        ...current,
+        messages: replaceWithRecall(
+          current.messages,
+          event.payload.uid,
+          'theirs',
+          '对方撤回了一条消息',
+        ),
+      };
     case 'peer-name':
       return { ...current, peerName: event.payload.name };
-    case 'key-rotated': {
-      const next = {
+    case 'key-rotated':
+      return {
         ...current,
         epoch: event.payload.epoch,
         fingerprint: event.payload.fingerprint,
         nextRotationUnixMs: event.payload.nextRotationUnixMs,
       };
-      return event.payload.epoch > state.epoch && event.payload.epoch > 0
-        ? withSystem(
-            next,
-            `会话密钥已轮换 → 纪元 ${event.payload.epoch}，新指纹 ${event.payload.fingerprint}`,
-          )
-        : next;
-    }
     case 'over':
       switch (event.payload.kind) {
         case 'request':
@@ -345,35 +363,30 @@ const applyEvent = (state: SessionState, event: SessionEvent): SessionState => {
         }),
       };
     case 'disconnected':
-      return withSystem(
-        {
-          ...current,
-          connectionState: 'closed',
-          status: `已断开：${event.payload.reason}`,
-          nextRotationUnixMs: null,
-          generatedCode: '',
-          overPhase: 'idle',
-          overEnding: false,
-          rekeying: false,
-          messages: withoutOverCards(current.messages),
-        },
-        '连接已断开。',
-      );
+      return {
+        ...current,
+        connectionState: 'closed',
+        status: `已断开：${event.payload.reason}`,
+        nextRotationUnixMs: null,
+        generatedCode: '',
+        overPhase: 'idle',
+        overEnding: false,
+        rekeying: false,
+        messages: withoutOverCards(current.messages),
+      };
   }
 };
 
 export function sessionReducer(state: SessionState, action: SessionAction): SessionState {
   switch (action.type) {
-    case 'session-started': {
-      const next: SessionState = {
+    case 'session-started':
+      return {
         ...initialSessionState,
         sessionId: action.sessionId,
         connectionState: 'connecting',
         status: action.status,
         generatedCode: action.roomCode ?? '',
       };
-      return withSystem(next, action.systemMessage);
-    }
     case 'event':
       return applyEvent(state, action.event);
     case 'snapshot':
@@ -475,10 +488,15 @@ export function sessionReducer(state: SessionState, action: SessionAction): Sess
         ...state,
         messages: toggleReaction(state.messages, action.uid, action.reaction, true),
       };
+    case 'recall':
+      return {
+        ...state,
+        messages: replaceWithRecall(state.messages, action.uid, 'mine', '你撤回了一条消息'),
+      };
     case 'command-error':
       return withSystem({ ...state, ...(action.status ? { status: action.status } : {}) }, action.message);
     case 'over-requested':
-      return withSystem({ ...state, overPhase: 'waiting' }, '你按下了 OVER，等待对方回应…');
+      return { ...state, overPhase: 'waiting' };
     case 'over-cancelled':
       return withSystem({ ...state, overPhase: 'idle' }, '你撤回了 OVER，继续聊天。');
     case 'over-failed':

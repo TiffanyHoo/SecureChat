@@ -146,7 +146,7 @@ export function ConnectionPanel({
           role="status"
           aria-live="polite"
         >
-          {session.status}
+          {session.connectionState !== 'idle' ? session.status : null}
         </p>
       </motion.form>
     </div>

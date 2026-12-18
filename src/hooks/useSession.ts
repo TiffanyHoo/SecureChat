@@ -51,8 +51,12 @@ export function useSession() {
       try {
         const bytes = await api.getAttachment(sessionId, payload.uid);
         if (stateRef.current.sessionId !== sessionId) return;
+        if (!stateRef.current.messages.some((message) => message.uid === payload.uid)) return;
         const url = URL.createObjectURL(new Blob([bytes], { type: payload.mime }));
-        if (stateRef.current.sessionId !== sessionId) {
+        if (
+          stateRef.current.sessionId !== sessionId ||
+          !stateRef.current.messages.some((message) => message.uid === payload.uid)
+        ) {
           URL.revokeObjectURL(url);
           return;
         }
@@ -101,6 +105,12 @@ export function useSession() {
     const handleEvent = (event: SessionEvent) => {
       const current = stateRef.current;
       if (event.sessionId !== current.sessionId || event.seq <= current.lastSeq) return;
+      if (event.kind === 'recall') {
+        const target = current.messages.find(
+          (message) => message.uid === event.payload.uid && message.kind === 'theirs',
+        );
+        if (target?.attachment?.url) URL.revokeObjectURL(target.attachment.url);
+      }
       dispatch({ type: 'event', event });
 
       if (event.kind === 'disconnected') {
@@ -153,7 +163,6 @@ export function useSession() {
           sessionId: result.sessionId,
           roomCode: result.roomCode,
           status: '房间已创建，正在等待对方加入…',
-          systemMessage: '房间码已生成，请复制后发给对方。',
         });
         dispatch({ type: 'snapshot', snapshot: await api.getSnapshot() });
       } catch (error) {
@@ -176,7 +185,6 @@ export function useSession() {
           type: 'session-started',
           sessionId: result.sessionId,
           status: '正在连接对方…',
-          systemMessage: '正在连接对方并协商加密密钥…',
         });
         dispatch({ type: 'snapshot', snapshot: await api.getSnapshot() });
       } catch (error) {
@@ -275,11 +283,11 @@ export function useSession() {
 
   // 独立预览窗口（issue #20）：主窗口把 Blob 读出为字节交给 Rust，预览窗口自行取字节
   const openImagePreview = useCallback(
-    async (url: string) => {
+    async (url: string, uid?: string) => {
       try {
         const response = await fetch(url);
         const bytes = new Uint8Array(await response.arrayBuffer());
-        await api.openImagePreview(bytes);
+        await api.openImagePreview(bytes, uid);
       } catch (error) {
         dispatch({ type: 'command-error', message: `打开图片预览失败：${errorMessage(error)}` });
       }
@@ -313,6 +321,32 @@ export function useSession() {
         dispatch({ type: 'toggle-reaction', uid, reaction });
         dispatch({ type: 'command-error', message: `回应发送失败：${errorMessage(error)}` });
       }
+    },
+    [dispatch],
+  );
+
+  const recallMessage = useCallback(
+    async (uid: string) => {
+      const current = stateRef.current;
+      if (current.sessionId === null || !isConnected(current)) return;
+      const target = current.messages.find(
+        (message) => message.uid === uid && message.kind === 'mine',
+      );
+      if (!target) return;
+      const sessionId = current.sessionId;
+      try {
+        await api.recallMessage(sessionId, uid);
+      } catch (error) {
+        dispatch({ type: 'command-error', message: `撤回失败：${errorMessage(error)}` });
+        return;
+      }
+      if (stateRef.current.sessionId !== sessionId) return;
+      const latest = stateRef.current.messages.find(
+        (message) => message.uid === uid && message.kind === 'mine',
+      );
+      if (!latest) return;
+      if (latest.attachment?.url) URL.revokeObjectURL(latest.attachment.url);
+      dispatch({ type: 'recall', uid });
     },
     [dispatch],
   );
@@ -385,6 +419,7 @@ export function useSession() {
     openImagePreview,
     cancelImage,
     sendReaction,
+    recallMessage,
     rekeyNow,
     requestOver,
     cancelOver,

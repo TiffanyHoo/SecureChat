@@ -364,11 +364,17 @@ pub fn open_image_preview(app: AppHandle, request: tauri::ipc::Request<'_>) -> R
     if bytes.is_empty() {
         return Err("图片内容为空".into());
     }
+    let uid = request
+        .headers()
+        .get("x-uid")
+        .and_then(|value| value.to_str().ok())
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
     // 同步命令运行在 IPC 回调线程（Windows 下为主线程），在此直接创建窗口会让
     // 新窗口停在白屏且不响应关闭；把窗口创建挪到异步任务里执行。
     let bytes = bytes.clone();
     tauri::async_runtime::spawn(async move {
-        if let Err(error) = crate::preview::open(&app, bytes) {
+        if let Err(error) = crate::preview::open(&app, uid, bytes) {
             eprintln!("failed to open image preview: {error}");
         }
     });
@@ -403,6 +409,23 @@ pub async fn send_reaction(
     session
         .connection
         .send_reaction(uid, reaction)
+        .await
+        .map_err(to_message)
+}
+
+#[tauri::command]
+pub async fn recall_message(
+    state: State<'_, AppState>,
+    session_id: u64,
+    uid: String,
+) -> Result<(), String> {
+    if uid.trim().is_empty() {
+        return Err("无效的消息标识".into());
+    }
+    let session = state.get(session_id)?;
+    session
+        .connection
+        .recall_message(uid)
         .await
         .map_err(to_message)
 }

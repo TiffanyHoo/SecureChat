@@ -15,9 +15,9 @@
         "label": "main",
         "title": "SChat",
         "width": 500,
-        "height": 800,
+        "height": 520,
         "minWidth": 500,
-        "minHeight": 640,
+        "minHeight": 480,
         "center": true
       }
     ],

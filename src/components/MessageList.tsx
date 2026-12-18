@@ -21,7 +21,8 @@ interface MessageListProps {
   onToggleReaction: (uid: string, reaction: ReactionKey) => void;
   onCancelImage?: (uid: string) => void;
   onReply?: (uid: string) => void;
-  onOpenImage?: (url: string) => void;
+  onRecall?: (uid: string) => void;
+  onOpenImage?: (url: string, uid?: string) => void;
 }
 
 const REACTION_EMOJI: Record<ReactionKey, string> = {
@@ -246,6 +247,7 @@ export function MessageList({
   onToggleReaction,
   onCancelImage,
   onReply,
+  onRecall,
   onOpenImage,
 }: MessageListProps) {
   const listRef = useRef<HTMLOListElement>(null);
@@ -397,6 +399,9 @@ export function MessageList({
           );
         }
         const mine = message.kind === 'mine';
+        const transferringAttachment =
+          message.attachment?.status === 'sending' || message.attachment?.status === 'receiving';
+        const recallUid = mine && message.uid && !transferringAttachment ? message.uid : undefined;
         const isGroupStart = !isSameGroup(messages[index - 1], message);
         const sentAt = message.sentAtUnixMs ?? Date.now();
         const formattedTime = timeFormatter.format(sentAt);
@@ -471,7 +476,7 @@ export function MessageList({
                   <ImageMessage
                     message={message}
                     mine={mine}
-                    onOpen={(url) => onOpenImage?.(url)}
+                    onOpen={(url) => onOpenImage?.(url, message.uid)}
                     onCancel={onCancelImage ?? (() => {})}
                     onLoad={followBottom}
                   />
@@ -526,6 +531,29 @@ export function MessageList({
                       >
                         <path d="M16 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z" />
                         <path d="M5 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z" />
+                      </svg>
+                    </button>
+                  )}
+                  {onRecall && recallUid && (
+                    <button
+                      type="button"
+                      aria-label="撤回这条消息"
+                      title="撤回"
+                      onClick={() => onRecall(recallUid)}
+                      className="pointer-events-none flex size-7 cursor-pointer items-center justify-center rounded-full border border-line bg-surface text-ink-muted shadow-sm hover:border-accent/60 hover:bg-surface-muted hover:text-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus group-hover:pointer-events-auto group-focus-within:pointer-events-auto [@media(hover:none)]:pointer-events-auto"
+                    >
+                      <svg
+                        viewBox="0 0 24 24"
+                        aria-hidden="true"
+                        className="size-3.5"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      >
+                        <path d="M9 14 4 9l5-5" />
+                        <path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" />
                       </svg>
                     </button>
                   )}

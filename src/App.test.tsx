@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   cancelImage: vi.fn(),
   getAttachment: vi.fn(),
   sendReaction: vi.fn(),
+  recallMessage: vi.fn(),
   rekeyNow: vi.fn(),
   sendOver: vi.fn(),
   eventHandler: undefined as ((event: SessionEvent) => void) | undefined,
@@ -32,6 +33,7 @@ vi.mock('./api', () => ({
   cancelImage: mocks.cancelImage,
   getAttachment: mocks.getAttachment,
   sendReaction: mocks.sendReaction,
+  recallMessage: mocks.recallMessage,
   rekeyNow: mocks.rekeyNow,
   sendOver: mocks.sendOver,
   onSessionEvent: mocks.onSessionEvent,
@@ -67,6 +69,7 @@ describe('App', () => {
     mocks.cancelImage.mockResolvedValue(undefined);
     mocks.getAttachment.mockResolvedValue(new ArrayBuffer(0));
     mocks.sendOver.mockResolvedValue(undefined);
+    mocks.recallMessage.mockResolvedValue(undefined);
     mocks.disconnect.mockResolvedValue(undefined);
   });
 
@@ -330,6 +333,40 @@ describe('App', () => {
     // 引用块与原消息各显示一次原文（消息正文为密文态，通过密文组件的 aria-label 查询）
     expect(screen.getByRole('button', { name: /原消息/ })).toBeInTheDocument();
     expect(screen.getByLabelText('原消息')).toBeInTheDocument();
+  });
+
+  it('撤回自己发送的消息后原位显示系统提示，对方撤回事件同样生效', async () => {
+    const input = await enterEstablishedChat();
+    fireEvent.change(input, { target: { value: '要撤回的消息' } });
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() =>
+      expect(mocks.sendMessage).toHaveBeenCalledWith(1, expect.any(String), '要撤回的消息', undefined),
+    );
+    expect(screen.getByLabelText('要撤回的消息')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '撤回这条消息' }));
+    await waitFor(() =>
+      expect(mocks.recallMessage).toHaveBeenCalledWith(1, expect.any(String)),
+    );
+    await waitFor(() => expect(screen.getByText('你撤回了一条消息')).toBeInTheDocument());
+    expect(screen.queryByLabelText('要撤回的消息')).not.toBeInTheDocument();
+
+    act(() => {
+      mocks.eventHandler?.({
+        sessionId: 1,
+        seq: 2,
+        kind: 'message',
+        payload: { uid: 'uid-peer', sender: '对方', content: '对方要撤回', sentAtUnixMs: 1 },
+      });
+      mocks.eventHandler?.({
+        sessionId: 1,
+        seq: 3,
+        kind: 'recall',
+        payload: { uid: 'uid-peer' },
+      });
+    });
+    expect(screen.getByText('对方撤回了一条消息')).toBeInTheDocument();
+    expect(screen.queryByLabelText('对方要撤回')).not.toBeInTheDocument();
   });
 
   it('在输入框按 Esc 或点击取消回复会清除回复条', async () => {

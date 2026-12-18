@@ -22,8 +22,8 @@ SChat 用于两台机器之间的秘密通话。Tauri 版采用 **React + TypeSc
 
 - 头部 9 字节，`total_len` 包含头部；载荷上限 1 MiB。
 - reader 必须完整读取头部和载荷，正确处理 TCP 半包与粘包。
-- 帧类型：`1=Hello`、`2=Confirm`、`3=Data`、`4=Profile`、`5=Rekey`、`6=Ping`、`7=Bye`、`8=RekeyRequest`、`9=Over`、`10=Reaction`、`11=AttachmentMeta`、`12=AttachmentChunk`、`13=AttachmentAbort`。
-- Data、Profile、Ping、Rekey、RekeyRequest、Over、Reaction 和三种 Attachment 帧在建立会话后使用对应纪元密钥保护；Hello/Confirm 用于握手，Bye 用于尽力通知断开。
+- 帧类型：`1=Hello`、`2=Confirm`、`3=Data`、`4=Profile`、`5=Rekey`、`6=Ping`、`7=Bye`、`8=RekeyRequest`、`9=Over`、`10=Reaction`、`11=AttachmentMeta`、`12=AttachmentChunk`、`13=AttachmentAbort`、`14=Recall`。
+- Data、Profile、Ping、Rekey、RekeyRequest、Over、Reaction、Recall 和三种 Attachment 帧在建立会话后使用对应纪元密钥保护；Hello/Confirm 用于握手，Bye 用于尽力通知断开。
 - 协议版本为 2；Hello 的版本字节和 HKDF info（`SecureChat/v2/epoch{n}`）一起切换，不兼容 v1。
 
 ### 房间码
@@ -113,6 +113,15 @@ OVER 使用加密帧类型 9，载荷 `{kind}` 支持：
 - `cancel`：撤回请求，对端移除确认卡片。
 
 双方同时发出 request 时视为共同接受，各自回应 accept 并结束。重复结束流程必须幂等，断开后旧会话事件不得影响新会话。
+
+### 消息撤回
+
+消息撤回使用加密帧类型 14，载荷 `{uid}`，由当前纪元密钥保护：
+
+- 仅允许撤回自己发送的消息；接收端校验 `uid` 是否来自对端发送的文本或图片消息，非对端消息的撤回帧静默忽略，重复撤回不再触发事件。
+- 撤回后消息内容、引用、回应和附件数据从消息状态中移除，原位替换为系统提示（“你撤回了一条消息” / “对方撤回了一条消息”），不破坏消息顺序；其它消息对它的引用显示“引用内容不可用”。
+- 图片被撤回时同步释放 Blob URL、Rust 待取附件字节；若该图片正在独立预览窗口中展示则立即关闭预览。
+- 兼容性：旧版客户端未识别帧类型 14，会按非法帧中止连接；撤回为 v2 新增能力，跨版本使用时存在该边界。
 
 ## Tauri 桥接与桌面生命周期
 

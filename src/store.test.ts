@@ -13,7 +13,6 @@ const started = () =>
     type: 'session-started',
     sessionId: 7,
     status: '正在连接',
-    systemMessage: '开始连接',
   });
 
 const event = (seq: number, kind: SessionEvent['kind'], payload: never): SessionEvent =>
@@ -55,13 +54,31 @@ describe('sessionReducer', () => {
     });
     expect(connected.connectionState).toBe('established');
     expect(connected.fingerprint).toBe('abc123');
-    expect(connected.messages).toHaveLength(2);
+    expect(connected.messages).toHaveLength(1);
 
     const snapshot = sessionReducer(connected, {
       type: 'snapshot',
       snapshot: { sessionId: 7, seq: 1, peerName: '', ...payload },
     });
-    expect(snapshot.messages).toHaveLength(2);
+    expect(snapshot.messages).toHaveLength(1);
+  });
+
+  it('密钥轮换与发起 OVER 不再插入冗余系统消息', () => {
+    const state: SessionState = { ...started(), connectionState: 'established' };
+    const rotated = sessionReducer(state, {
+      type: 'event',
+      event: event(1, 'key-rotated', {
+        epoch: 2,
+        fingerprint: 'new-fp',
+        nextRotationUnixMs: 2000,
+      } as never),
+    });
+    expect(rotated.epoch).toBe(2);
+    expect(rotated.messages).toHaveLength(0);
+
+    const waiting = sessionReducer(rotated, { type: 'over-requested' });
+    expect(waiting.overPhase).toBe('waiting');
+    expect(waiting.messages).toHaveLength(0);
   });
 
   it('引用回复在本地消息与对方消息上都记录被回复的 uid', () => {
@@ -93,10 +110,10 @@ describe('sessionReducer', () => {
       } as never),
     });
 
-    expect(replied.messages[1]).not.toHaveProperty('replyTo');
-    expect(replied.messages[2]).toMatchObject({ content: '本地回复', replyTo: 'u1' });
-    expect(replied.messages[3]).toMatchObject({ content: '对方回复', replyTo: 'u2' });
-    expect(quoteSummary(replied.messages[1])).toBe('原消息');
+    expect(replied.messages[0]).not.toHaveProperty('replyTo');
+    expect(replied.messages[1]).toMatchObject({ content: '本地回复', replyTo: 'u1' });
+    expect(replied.messages[2]).toMatchObject({ content: '对方回复', replyTo: 'u2' });
+    expect(quoteSummary(replied.messages[0])).toBe('原消息');
   });
 
   it('表情回应按 uid 归属并支持双方切换', () => {
@@ -131,6 +148,55 @@ describe('sessionReducer', () => {
       event: event(2, 'reaction', { uid: 'u1', reaction: 'like' } as never),
     });
     expect(peerLiked.messages.at(-1)?.reactions).toEqual([{ reaction: 'like', self: false }]);
+  });
+
+  it('撤回仅作用于自己发送的消息并原位替换为系统提示', () => {
+    const state = started();
+    const withPeer = sessionReducer(state, {
+      type: 'event',
+      event: event(1, 'message', {
+        uid: 'peer-1',
+        sender: '对方',
+        content: '对方消息',
+        sentAtUnixMs: 1,
+      } as never),
+    });
+    const withMine = sessionReducer(withPeer, {
+      type: 'local-message',
+      sender: '我',
+      content: '我的消息',
+      uid: 'mine-1',
+    });
+    const mineId = withMine.messages[1].id;
+
+    const untouched = sessionReducer(withMine, { type: 'recall', uid: 'peer-1' });
+    expect(untouched.messages[1]).toMatchObject({ kind: 'mine', content: '我的消息' });
+
+    const recalled = sessionReducer(withMine, { type: 'recall', uid: 'mine-1' });
+    expect(recalled.messages).toHaveLength(2);
+    expect(recalled.messages[1]).toEqual({
+      id: mineId,
+      kind: 'system',
+      content: '你撤回了一条消息',
+    });
+    expect(recalled.messages[1]).not.toHaveProperty('uid');
+    expect(recalled.messages[1]).not.toHaveProperty('attachment');
+
+    const peerRecalled = sessionReducer(withMine, {
+      type: 'event',
+      event: event(2, 'recall', { uid: 'peer-1' } as never),
+    });
+    expect(peerRecalled.messages[0]).toMatchObject({
+      kind: 'system',
+      content: '对方撤回了一条消息',
+    });
+    expect(peerRecalled.messages[1]).toMatchObject({ kind: 'mine', content: '我的消息' });
+
+    const peerCannotRecallMine = sessionReducer(withMine, {
+      type: 'event',
+      event: event(2, 'recall', { uid: 'mine-1' } as never),
+    });
+    expect(peerCannotRecallMine.messages[1]).toMatchObject({ kind: 'mine', content: '我的消息' });
   });
 
   it('收到 OVER 请求时插入卡片，撤回时移除', () => {
@@ -302,13 +368,12 @@ describe('sessionReducer', () => {
       type: 'session-started',
       sessionId: 8,
       status: '新会话',
-      systemMessage: '重新开始',
     });
     expect(next.sessionId).toBe(8);
     expect(next.generatedCode).toBe('');
     expect(next.overPhase).toBe('idle');
     expect(next.overEnding).toBe(false);
-    expect(next.messages).toHaveLength(1);
+    expect(next.messages).toHaveLength(0);
   });
 });
 

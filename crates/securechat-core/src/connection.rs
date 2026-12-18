@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::future::pending;
 use std::net::Ipv4Addr;
 use std::sync::{Arc, RwLock};
@@ -27,7 +28,7 @@ use crate::crypto::{
 use crate::diag::{self, DiagLevel};
 use crate::protocol::{
     read_frame, write_frame, ChatMessage, Frame, FrameType, OverMessage, ProfileMessage,
-    ReactionMessage,
+    ReactionMessage, RecallMessage,
 };
 use crate::{Error, Result};
 
@@ -123,6 +124,9 @@ pub enum ConnectionEvent {
         uid: String,
         reaction: String,
     },
+    Recall {
+        uid: String,
+    },
     AttachmentStarted {
         uid: String,
         mime: String,
@@ -196,6 +200,10 @@ enum Command {
     SendReaction {
         uid: String,
         reaction: String,
+        response: Response,
+    },
+    SendRecall {
+        uid: String,
         response: Response,
     },
     SendAttachment {
@@ -405,6 +413,18 @@ impl SecureConnection {
             .send(Command::SendReaction {
                 uid: uid.into(),
                 reaction: reaction.into(),
+                response,
+            })
+            .await
+            .map_err(|_| Error::Closed)?;
+        result.await.map_err(|_| Error::Closed)?
+    }
+
+    pub async fn recall_message(&self, uid: impl Into<String>) -> Result<()> {
+        let (response, result) = oneshot::channel();
+        self.commands
+            .send(Command::SendRecall {
+                uid: uid.into(),
                 response,
             })
             .await
@@ -629,6 +649,7 @@ struct Actor {
     recv_counters: HashMap<u32, u32>,
     outbound_attachment: Option<OutboundAttachment>,
     inbound_attachments: HashMap<String, InboundAttachment>,
+    inbound_uids: HashSet<String>,
     rekey: Option<RekeyState>,
     last_receive: Instant,
     last_send: Instant,
@@ -663,6 +684,7 @@ impl Actor {
             recv_counters: HashMap::new(),
             outbound_attachment: None,
             inbound_attachments: HashMap::new(),
+            inbound_uids: HashSet::new(),
             rekey: None,
             last_receive: Instant::now(),
             last_send: Instant::now(),
@@ -779,6 +801,7 @@ impl Actor {
             Some(Command::SendMessage { response, .. })
             | Some(Command::SendOver { response, .. })
             | Some(Command::SendReaction { response, .. })
+            | Some(Command::SendRecall { response, .. })
             | Some(Command::SendAttachment { response, .. })
             | Some(Command::CancelAttachment { response, .. })
             | Some(Command::SetDisplayName { response, .. })
@@ -919,6 +942,17 @@ impl Actor {
                 }
                 let _ = response.send(Ok(()));
             }
+            Some(Command::SendRecall { uid, response }) => {
+                let payload = serde_json::to_vec(&RecallMessage { uid })
+                    .map_err(|error| Error::Protocol(error.to_string()))?;
+                let result = self.send_encrypted(FrameType::Recall, &payload).await;
+                if let Err(error) = result {
+                    let reason = error.to_string();
+                    let _ = response.send(Err(error));
+                    return Err(Error::Protocol(reason));
+                }
+                let _ = response.send(Ok(()));
+            }
             Some(Command::SendAttachment {
                 uid,
                 mime,
@@ -980,6 +1014,9 @@ impl Actor {
                 let plaintext = self.decrypt_incoming(&frame)?;
                 let message: ChatMessage = serde_json::from_slice(&plaintext)
                     .map_err(|_| Error::Protocol("malformed chat message JSON".into()))?;
+                if !message.uid.is_empty() {
+                    self.inbound_uids.insert(message.uid.clone());
+                }
                 let _ = self.events.send(ConnectionEvent::Message {
                     uid: message.uid,
                     from: self.peer_name.clone().unwrap_or_else(|| "对方".into()),
@@ -1037,6 +1074,17 @@ impl Actor {
                     uid: reaction.uid,
                     reaction: reaction.reaction,
                 });
+            }
+            FrameType::Recall => {
+                let plaintext = self.decrypt_incoming(&frame)?;
+                let recall: RecallMessage = serde_json::from_slice(&plaintext)
+                    .map_err(|_| Error::Protocol("malformed recall JSON".into()))?;
+                if self.inbound_uids.remove(&recall.uid) {
+                    self.inbound_attachments.remove(&recall.uid);
+                    let _ = self
+                        .events
+                        .send(ConnectionEvent::Recall { uid: recall.uid });
+                }
             }
             FrameType::AttachmentMeta => self.handle_attachment_meta(frame).await?,
             FrameType::AttachmentChunk => self.handle_attachment_chunk(frame).await?,
@@ -1233,6 +1281,7 @@ impl Actor {
         }
 
         let uid = meta.uid.clone();
+        self.inbound_uids.insert(uid.clone());
         let mime = meta.mime.clone();
         let size = meta.size;
         let chunks = meta.chunks;
@@ -1685,6 +1734,7 @@ impl Actor {
         self.rekey = None;
         self.outbound_attachment = None;
         self.inbound_attachments.clear();
+        self.inbound_uids.clear();
         self.keys = None;
         self.previous_recv_keys = None;
         self.recv_counters.clear();

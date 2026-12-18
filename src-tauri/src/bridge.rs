@@ -45,6 +45,7 @@ pub fn spawn(
                     desktop::notify_connection(&app, "安全会话已建立");
                 }
                 ConnectionEvent::Over { .. } => session_over = true,
+                ConnectionEvent::Recall { uid } => crate::preview::close_if_uid(&app, uid),
                 ConnectionEvent::Disconnected { reason } => {
                     // OVER 流程已有独立处理，避免重复打扰；本地主动断开无需提醒
                     if !session_over {
@@ -167,6 +168,10 @@ fn convert(event: ConnectionEvent, attachments: &AttachmentStore) -> (&'static s
         ConnectionEvent::Reaction { uid, reaction } => {
             ("reaction", json!({ "uid": uid, "reaction": reaction }))
         }
+        ConnectionEvent::Recall { uid } => {
+            attachments.take(&uid);
+            ("recall", json!({ "uid": uid }))
+        }
         ConnectionEvent::AttachmentStarted {
             uid,
             mime,
@@ -284,6 +289,26 @@ mod tests {
         );
         assert_eq!(kind, "message");
         assert_eq!(payload["replyTo"], json!("uid-1"));
+    }
+
+    #[test]
+    fn recall_event_forwards_uid_and_releases_pending_attachment() {
+        let attachments = store();
+        attachments.insert(
+            "uid-img".into(),
+            StoredAttachment {
+                bytes: vec![1, 2, 3],
+            },
+        );
+        let (kind, payload) = convert(
+            ConnectionEvent::Recall {
+                uid: "uid-img".into(),
+            },
+            &attachments,
+        );
+        assert_eq!(kind, "recall");
+        assert_eq!(payload, json!({ "uid": "uid-img" }));
+        assert!(attachments.take("uid-img").is_none());
     }
 
     #[test]

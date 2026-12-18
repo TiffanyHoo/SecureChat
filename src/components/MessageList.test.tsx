@@ -100,6 +100,52 @@ describe('MessageList 印章动画', () => {
   });
 });
 
+describe('MessageList 消息撤回', () => {
+  it('仅本人消息显示撤回入口并回调 uid', () => {
+    const onRecall = vi.fn();
+    const mine: ChatMessage = { ...baseMessage, id: 'mine-1', kind: 'mine', uid: 'uid-mine' };
+    render(
+      <MessageList
+        messages={[baseMessage, mine]}
+        onRespondOver={() => {}}
+        onToggleReaction={() => {}}
+        onRecall={onRecall}
+      />,
+    );
+
+    const buttons = screen.getAllByRole('button', { name: '撤回这条消息' });
+    expect(buttons).toHaveLength(1);
+    fireEvent.click(buttons[0]);
+    expect(onRecall).toHaveBeenCalledWith('uid-mine');
+  });
+
+  it('图片传输中的本人消息不显示撤回入口', () => {
+    const mine: ChatMessage = {
+      ...baseMessage,
+      id: 'mine-img',
+      kind: 'mine',
+      uid: 'uid-img',
+      attachment: {
+        id: 'uid-img',
+        mime: 'image/png',
+        size: 10,
+        status: 'sending',
+        progress: 0.5,
+        url: 'blob:test',
+      },
+    };
+    render(
+      <MessageList
+        messages={[mine]}
+        onRespondOver={() => {}}
+        onToggleReaction={() => {}}
+        onRecall={() => {}}
+      />,
+    );
+    expect(screen.queryByRole('button', { name: '撤回这条消息' })).not.toBeInTheDocument();
+  });
+});
+
 describe('MessageList 消息分组', () => {
   it('同一发送者的相邻消息在五分钟内合并，恰好五分钟仍属于同组', () => {
     renderList([
@@ -213,7 +259,7 @@ describe('MessageList 图片消息', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '查看图片' }));
 
-    expect(onOpenImage).toHaveBeenCalledWith('blob:image');
+    expect(onOpenImage).toHaveBeenCalledWith('blob:image', imageMessage.uid);
     expect(screen.queryByRole('dialog', { name: '图片预览' })).not.toBeInTheDocument();
   });
 
