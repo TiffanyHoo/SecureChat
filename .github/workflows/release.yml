@@ -25,18 +25,42 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.25.0
+          run_install: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      # tauri.conf.json、package.json、Cargo.toml、Cargo.lock 的版本号必须一致，
+      # 否则后续按 tauri.conf.json 读取的版本判断是否发布会出错
+      - name: Check version consistency
+        run: pnpm version:check
+
       - name: Detect version and check release status
         id: version
         run: |
           VERSION=$(jq -r .version src-tauri/tauri.conf.json)
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          if git rev-parse "v$VERSION" >/dev/null 2>&1; then
-            echo "v$VERSION already released, skip build"
+          if git rev-parse -q --verify "refs/tags/v$VERSION" >/dev/null; then
+            echo "::warning title=跳过构建::v$VERSION 已发布（tag 已存在），如需发布新版本请先升级版本号"
             echo "should_release=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "v$VERSION not released yet, will build"
-            echo "should_release=true" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
+          # 版本号必须高于已发布的最新 tag，否则说明忘记升级版本号
+          LATEST=$(git tag --list 'v*' --sort=-v:refname | head -n 1)
+          NEWEST=$(printf '%s\n' "$VERSION" "${LATEST#v}" | sort -V | tail -n 1)
+          if [ "$NEWEST" != "$VERSION" ]; then
+            echo "::error title=版本号未升级::当前版本 v$VERSION 不高于已发布的最新 tag $LATEST，请先升级版本号"
+            exit 1
+          fi
+          echo "v$VERSION not released yet, will build"
+          echo "should_release=true" >> "$GITHUB_OUTPUT"
 
       # 更新说明取自上一个版本以来的 feat / fix / perf 提交标题，
       # 去掉类型前缀和 issue 编号后按条目列出，供应用内更新弹窗展示
@@ -61,18 +85,6 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev patchelf
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: 11.25.0
-          run_install: false
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: pnpm
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
