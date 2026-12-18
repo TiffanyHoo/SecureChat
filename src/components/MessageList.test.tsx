@@ -12,10 +12,16 @@ const baseMessage: ChatMessage = {
   uid: 'uid-1',
 };
 
-const renderList = (messages: ChatMessage[]) =>
+const renderList = (messages: ChatMessage[], onRespondOver: (accept: boolean) => void = () => {}) =>
   render(
-    <MessageList messages={messages} onRespondOver={() => {}} onToggleReaction={() => {}} />,
+    <MessageList messages={messages} onRespondOver={onRespondOver} onToggleReaction={() => {}} />,
   );
+
+const overCard = (id = 'over-1'): ChatMessage => ({
+  id,
+  kind: 'over-card',
+  content: '对方按下了 OVER，要结束这次通话吗？',
+});
 
 const messageAt = (
   id: string,
@@ -429,6 +435,56 @@ describe('MessageList 引用回复', () => {
     } finally {
       delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
     }
+  });
+});
+
+describe('MessageList OVER 确认', () => {
+  it('OVER 后追加多条消息，接受和拒绝操作仍在聊天滚动区之外', () => {
+    const card = overCard();
+    const { rerender } = renderList([baseMessage, card]);
+    const list = screen.getByRole('list', { name: '聊天记录' });
+
+    rerender(
+      <MessageList
+        messages={[
+          baseMessage,
+          card,
+          messageAt('m2', 60_000, { content: '继续聊天一' }),
+          messageAt('m3', 120_000, { kind: 'mine', sender: '我', content: '继续聊天二' }),
+        ]}
+        onRespondOver={() => {}}
+        onToggleReaction={() => {}}
+      />,
+    );
+
+    const confirmation = screen.getByRole('region', { name: 'OVER 通话确认' });
+    expect(confirmation).toHaveAttribute('aria-live', 'polite');
+    for (const name of ['OVER，拜拜', '不 OVER，继续聊']) {
+      const button = screen.getByRole('button', { name });
+      expect(list).not.toContainElement(button);
+    }
+  });
+
+  it('接受和拒绝分别回调对应选择，确认条移除后不再显示操作', () => {
+    const onRespondOver = vi.fn();
+    const { rerender } = renderList([baseMessage, overCard()], onRespondOver);
+
+    fireEvent.click(screen.getByRole('button', { name: 'OVER，拜拜' }));
+    expect(onRespondOver).toHaveBeenLastCalledWith(true);
+
+    fireEvent.click(screen.getByRole('button', { name: '不 OVER，继续聊' }));
+    expect(onRespondOver).toHaveBeenLastCalledWith(false);
+    expect(onRespondOver).toHaveBeenCalledTimes(2);
+
+    rerender(
+      <MessageList
+        messages={[baseMessage, messageAt('m2', 60_000, { content: '继续聊天' })]}
+        onRespondOver={onRespondOver}
+        onToggleReaction={() => {}}
+      />,
+    );
+    expect(screen.queryByRole('region', { name: 'OVER 通话确认' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'OVER，拜拜' })).not.toBeInTheDocument();
   });
 });
 

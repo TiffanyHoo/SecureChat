@@ -169,6 +169,72 @@ describe('App', () => {
     return screen.getByLabelText('消息内容');
   };
 
+  it('OVER 确认期间和拒绝后都能继续聊天，并保留未发送草稿', async () => {
+    const input = await enterEstablishedChat();
+
+    act(() => {
+      mocks.eventHandler?.({
+        sessionId: 1,
+        seq: 2,
+        kind: 'over',
+        payload: { kind: 'request' },
+      });
+    });
+    expect(screen.getByRole('region', { name: 'OVER 通话确认' })).toBeInTheDocument();
+
+    fireEvent.change(input, { target: { value: 'OVER 期间继续聊' } });
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() =>
+      expect(mocks.sendMessage).toHaveBeenCalledWith(
+        1,
+        expect.any(String),
+        'OVER 期间继续聊',
+        undefined,
+      ),
+    );
+    expect(screen.getByRole('region', { name: 'OVER 通话确认' })).toBeInTheDocument();
+
+    fireEvent.change(input, { target: { value: '拒绝后的草稿' } });
+    fireEvent.click(screen.getByRole('button', { name: '不 OVER，继续聊' }));
+
+    await waitFor(() => expect(mocks.sendOver).toHaveBeenCalledWith(1, 'reject'));
+    await waitFor(() =>
+      expect(screen.queryByRole('region', { name: 'OVER 通话确认' })).not.toBeInTheDocument(),
+    );
+    expect(mocks.disconnect).not.toHaveBeenCalled();
+    expect(input).toHaveValue('拒绝后的草稿');
+    expect(input).toBeEnabled();
+
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() =>
+      expect(mocks.sendMessage).toHaveBeenCalledWith(
+        1,
+        expect.any(String),
+        '拒绝后的草稿',
+        undefined,
+      ),
+    );
+  });
+
+  it('己方撤回 OVER 后恢复聊天操作，不断开会话', async () => {
+    const input = await enterEstablishedChat();
+
+    fireEvent.click(screen.getByRole('button', { name: 'OVER' }));
+    await waitFor(() => expect(mocks.sendOver).toHaveBeenCalledWith(1, 'request'));
+    expect(screen.getByRole('button', { name: '撤回' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '撤回' }));
+
+    await waitFor(() => expect(mocks.sendOver).toHaveBeenCalledWith(1, 'cancel'));
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: '撤回' })).not.toBeInTheDocument(),
+    );
+    expect(screen.getByRole('button', { name: 'OVER' })).toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'OVER 通话确认' })).not.toBeInTheDocument();
+    expect(mocks.disconnect).not.toHaveBeenCalled();
+    expect(input).toBeEnabled();
+  });
+
   it('回车发送，Shift/Alt+Enter 只换行不发送且保留多行内容', async () => {
     const input = await enterEstablishedChat();
     mocks.sendMessage.mockClear();

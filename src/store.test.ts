@@ -153,6 +153,43 @@ describe('sessionReducer', () => {
     expect(cancelled.messages.some((message) => message.kind === 'over-card')).toBe(false);
   });
 
+  it('拒绝 OVER 后移除确认卡片，保留已有消息并恢复可发起状态', () => {
+    const state: SessionState = { ...started(), connectionState: 'established' };
+    const asking = sessionReducer(state, {
+      type: 'event',
+      event: event(1, 'over', { kind: 'request' } as never),
+    });
+    const withMessages: SessionState = {
+      ...asking,
+      messages: [...asking.messages, { id: 'draft-context', kind: 'mine', content: '先继续聊' }],
+    };
+
+    const rejected = sessionReducer(withMessages, { type: 'over-rejected' });
+
+    expect(rejected.overPhase).toBe('idle');
+    expect(rejected.messages.some((message) => message.kind === 'over-card')).toBe(false);
+    expect(rejected.messages.some((message) => message.id === 'draft-context')).toBe(true);
+    expect(rejected.messages.at(-1)?.content).toBe('你选择了继续聊天。');
+  });
+
+  it('接受 OVER 后移除确认卡片并进入结束状态', () => {
+    const state: SessionState = { ...started(), connectionState: 'established' };
+    const asking = sessionReducer(state, {
+      type: 'event',
+      event: event(1, 'over', { kind: 'request' } as never),
+    });
+
+    const finished = sessionReducer(asking, {
+      type: 'over-finish',
+      reason: '对方接受了 OVER',
+    });
+
+    expect(finished.overPhase).toBe('idle');
+    expect(finished.overEnding).toBe(true);
+    expect(finished.messages.some((message) => message.kind === 'over-card')).toBe(false);
+    expect(finished.messages.at(-1)?.content).toContain('通话结束');
+  });
+
   it('图片消息从发送进度到完成', () => {
     const state: SessionState = { ...started(), connectionState: 'established' };
     const local = sessionReducer(state, {

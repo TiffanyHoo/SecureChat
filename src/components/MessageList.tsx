@@ -269,6 +269,7 @@ export function MessageList({
   const activeReferenceElement = activeReactionId
     ? (bubbleRefs.current.get(activeReactionId) ?? null)
     : null;
+  const overRequest = messages.find((message) => message.kind === 'over-card');
 
   // 贴底时跟随新消息；翻阅历史时只累计对方新消息数，不打断滚动（issue #16）
   useEffect(() => {
@@ -364,6 +365,7 @@ export function MessageList({
   return (
     <>
       <div className="relative flex min-h-0 flex-col">
+        <div className="relative flex min-h-0 flex-1 flex-col">
         <ol
           ref={listRef}
           className="m-0 flex min-h-0 flex-1 list-none flex-col overflow-x-clip overflow-y-auto px-3 pb-2.5 pt-4 [scrollbar-gutter:stable] [scroll-behavior:smooth]"
@@ -380,6 +382,7 @@ export function MessageList({
           }}
         >
       {messages.map((message, index) => {
+        if (message.kind === 'over-card') return null;
         if (message.kind === 'system') {
           return (
             <motion.li
@@ -390,28 +393,6 @@ export function MessageList({
               className="mx-auto mt-4 max-w-[90%] px-2 py-1 text-center text-xs italic leading-relaxed text-ink-muted [overflow-wrap:anywhere] first:mt-0"
             >
               {message.content}
-            </motion.li>
-          );
-        }
-        if (message.kind === 'over-card') {
-          return (
-            <motion.li
-              key={message.id}
-              initial={{ opacity: 0, y: 18, scale: 0.96 }}
-              animate={{ opacity: 1, y: 0, scale: 1 }}
-              transition={springEnter}
-              className="mx-auto mt-4 grid w-[min(22rem,90%)] gap-2.5 rounded-2xl border border-over/40 bg-surface p-4 text-center shadow-lg first:mt-0"
-            >
-              <strong className="text-sm font-semibold text-over">OVER！要结束这次通话吗？</strong>
-              <span className="text-xs text-ink-muted">双方都同意才会挂断</span>
-              <div className="flex justify-center gap-2.5">
-                <button type="button" className={buttonOver} onClick={() => onRespondOver(true)}>
-                  OVER，拜拜
-                </button>
-                <button type="button" className={buttonSecondary} onClick={() => onRespondOver(false)}>
-                  不 OVER，继续聊
-                </button>
-              </div>
             </motion.li>
           );
         }
@@ -606,6 +587,38 @@ export function MessageList({
             </motion.button>
           )}
         </AnimatePresence>
+        </div>
+        {overRequest && (
+          <motion.section
+            aria-label="OVER 通话确认"
+            aria-live="polite"
+            initial={{ opacity: 0, y: 18 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={springEnter}
+            className="z-30 shrink-0 border-t border-over/40 bg-surface px-3 py-3 shadow-[0_-8px_24px_rgba(15,23,42,0.12)]"
+          >
+            <div className="mx-auto flex w-full max-w-2xl flex-wrap items-center justify-center gap-x-4 gap-y-2.5">
+              <div className="text-center">
+                <strong className="block text-sm font-semibold text-over">
+                  OVER！要结束这次通话吗？
+                </strong>
+                <span className="text-xs text-ink-muted">双方都同意才会挂断</span>
+              </div>
+              <div className="flex justify-center gap-2.5">
+                <button type="button" className={buttonOver} onClick={() => onRespondOver(true)}>
+                  OVER，拜拜
+                </button>
+                <button
+                  type="button"
+                  className={buttonSecondary}
+                  onClick={() => onRespondOver(false)}
+                >
+                  不 OVER，继续聊
+                </button>
+              </div>
+            </div>
+          </motion.section>
+        )}
       </div>
       <ReactionPanel
         message={activeReactionMessage}
