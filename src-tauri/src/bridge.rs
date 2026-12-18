@@ -46,12 +46,10 @@ pub fn spawn(
                 }
                 ConnectionEvent::Over { .. } => session_over = true,
                 ConnectionEvent::Recall { uid } => crate::preview::close_if_uid(&app, uid),
-                ConnectionEvent::Disconnected { reason } => {
+                ConnectionEvent::Disconnected { reason } if !session_over => {
                     // OVER 流程已有独立处理，避免重复打扰；本地主动断开无需提醒
-                    if !session_over {
-                        if let Some(body) = disconnect_notify_body(reason) {
-                            desktop::notify_connection(&app, &body);
-                        }
+                    if let Some(body) = disconnect_notify_body(reason) {
+                        desktop::notify_connection(&app, &body);
                     }
                 }
                 _ => {}
