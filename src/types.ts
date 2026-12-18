@@ -83,6 +83,7 @@ export interface SessionSnapshot {
   state: ConnectionState;
   status: string;
   peerName: string;
+  peerSupportsRecall: boolean;
   epoch: number;
   fingerprint: string;
   nextRotationUnixMs: number | null;
@@ -97,7 +98,7 @@ export type SessionEvent = EventEnvelope &
   (
     | { kind: 'state'; payload: StatePayload }
     | { kind: 'message'; payload: MessagePayload }
-    | { kind: 'peer-name'; payload: { name: string } }
+    | { kind: 'peer-name'; payload: { name: string; supportsRecall: boolean } }
     | { kind: 'key-rotated'; payload: KeyPayload }
     | { kind: 'over'; payload: { kind: OverKind } }
     | { kind: 'reaction'; payload: { uid: string; reaction: string } }

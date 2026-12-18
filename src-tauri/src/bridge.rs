@@ -149,7 +149,13 @@ fn convert(event: ConnectionEvent, attachments: &AttachmentStore) -> (&'static s
                 "replyTo": reply_to,
             }),
         ),
-        ConnectionEvent::PeerName { name } => ("peer-name", json!({ "name": name })),
+        ConnectionEvent::PeerName {
+            name,
+            supports_recall,
+        } => (
+            "peer-name",
+            json!({ "name": name, "supportsRecall": supports_recall }),
+        ),
         ConnectionEvent::KeyRotated {
             epoch,
             fingerprint,

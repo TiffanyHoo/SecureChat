@@ -58,9 +58,10 @@ describe('sessionReducer', () => {
 
     const snapshot = sessionReducer(connected, {
       type: 'snapshot',
-      snapshot: { sessionId: 7, seq: 1, peerName: '', ...payload },
+      snapshot: { sessionId: 7, seq: 1, peerName: '', peerSupportsRecall: true, ...payload },
     });
     expect(snapshot.messages).toHaveLength(1);
+    expect(snapshot.peerSupportsRecall).toBe(true);
   });
 
   it('密钥轮换与发起 OVER 不再插入冗余系统消息', () => {

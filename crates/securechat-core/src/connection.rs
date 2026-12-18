@@ -28,7 +28,7 @@ use crate::crypto::{
 use crate::diag::{self, DiagLevel};
 use crate::protocol::{
     read_frame, write_frame, ChatMessage, Frame, FrameType, OverMessage, ProfileMessage,
-    ReactionMessage, RecallMessage,
+    ReactionMessage, RecallMessage, FEATURE_RECALL,
 };
 use crate::{Error, Result};
 
@@ -111,6 +111,8 @@ pub enum ConnectionEvent {
     },
     PeerName {
         name: String,
+        /// 对端是否声明支持撤回（旧版未声明时为 false）
+        supports_recall: bool,
     },
     KeyRotated {
         epoch: u32,
@@ -169,6 +171,8 @@ pub struct ConnectionSnapshot {
     pub peer_name: Option<String>,
     pub next_rotation_unix_ms: Option<i64>,
     pub local_port: Option<u16>,
+    /// 对端通过 Profile 声明支持撤回；未声明（含旧版）时为 false
+    pub peer_supports_recall: bool,
 }
 
 impl ConnectionSnapshot {
@@ -180,6 +184,7 @@ impl ConnectionSnapshot {
             peer_name: None,
             next_rotation_unix_ms: None,
             local_port,
+            peer_supports_recall: false,
         }
     }
 }
@@ -636,6 +641,7 @@ struct Actor {
     psk: Zeroizing<String>,
     my_name: String,
     peer_name: Option<String>,
+    peer_features: Vec<String>,
     options: SecureChatOptions,
     events: mpsc::UnboundedSender<ConnectionEvent>,
     snapshot: Arc<RwLock<ConnectionSnapshot>>,
@@ -671,6 +677,7 @@ impl Actor {
             psk,
             my_name,
             peer_name: None,
+            peer_features: Vec::new(),
             options,
             events,
             snapshot,
@@ -735,13 +742,8 @@ impl Actor {
         self.reader = Some(reader_receiver);
         self.writer = Some(writer);
 
-        if !self.my_name.is_empty() {
-            let payload = serde_json::to_vec(&ProfileMessage {
-                name: self.my_name.clone(),
-            })
-            .map_err(|error| Error::Protocol(error.to_string()))?;
-            self.send_encrypted(FrameType::Profile, &payload).await?;
-        }
+        // 没有显示名也要发送，用于向对端声明本端能力
+        self.send_profile().await?;
         let _ = self.events.send(ConnectionEvent::Established {
             epoch: 0,
             fingerprint: self.keys.as_ref().expect("keys set").fingerprint(),
@@ -943,15 +945,22 @@ impl Actor {
                 let _ = response.send(Ok(()));
             }
             Some(Command::SendRecall { uid, response }) => {
-                let payload = serde_json::to_vec(&RecallMessage { uid })
-                    .map_err(|error| Error::Protocol(error.to_string()))?;
-                let result = self.send_encrypted(FrameType::Recall, &payload).await;
-                if let Err(error) = result {
-                    let reason = error.to_string();
-                    let _ = response.send(Err(error));
-                    return Err(Error::Protocol(reason));
+                // 未声明支持的旧版会因无法识别撤回帧而断开会话，因此直接拒绝
+                if !self.peer_supports_recall() {
+                    let _ = response.send(Err(Error::Unsupported(
+                        "peer does not support recall".into(),
+                    )));
+                } else {
+                    let payload = serde_json::to_vec(&RecallMessage { uid })
+                        .map_err(|error| Error::Protocol(error.to_string()))?;
+                    let result = self.send_encrypted(FrameType::Recall, &payload).await;
+                    if let Err(error) = result {
+                        let reason = error.to_string();
+                        let _ = response.send(Err(error));
+                        return Err(Error::Protocol(reason));
+                    }
+                    let _ = response.send(Ok(()));
                 }
-                let _ = response.send(Ok(()));
             }
             Some(Command::SendAttachment {
                 uid,
@@ -974,16 +983,10 @@ impl Actor {
             }
             Some(Command::SetDisplayName { name, response }) => {
                 self.my_name = name;
-                if !self.my_name.is_empty() {
-                    let payload = serde_json::to_vec(&ProfileMessage {
-                        name: self.my_name.clone(),
-                    })
-                    .map_err(|error| Error::Protocol(error.to_string()))?;
-                    if let Err(error) = self.send_encrypted(FrameType::Profile, &payload).await {
-                        let reason = error.to_string();
-                        let _ = response.send(Err(error));
-                        return Err(Error::Protocol(reason));
-                    }
+                if let Err(error) = self.send_profile().await {
+                    let reason = error.to_string();
+                    let _ = response.send(Err(error));
+                    return Err(Error::Protocol(reason));
                 }
                 let _ = response.send(Ok(()));
             }
@@ -1005,6 +1008,20 @@ impl Actor {
             }
         }
         Ok(None)
+    }
+
+    fn peer_supports_recall(&self) -> bool {
+        self.peer_features.iter().any(|f| f == FEATURE_RECALL)
+    }
+
+    /// 发送携带显示名和能力声明的 Profile
+    async fn send_profile(&mut self) -> Result<()> {
+        let payload = serde_json::to_vec(&ProfileMessage {
+            name: self.my_name.clone(),
+            features: vec![FEATURE_RECALL.to_string()],
+        })
+        .map_err(|error| Error::Protocol(error.to_string()))?;
+        self.send_encrypted(FrameType::Profile, &payload).await
     }
 
     async fn handle_frame(&mut self, frame: Frame) -> Result<Option<SessionEnd>> {
@@ -1030,13 +1047,22 @@ impl Actor {
                 let plaintext = self.decrypt_incoming(&frame)?;
                 let profile: ProfileMessage = serde_json::from_slice(&plaintext)
                     .map_err(|_| Error::Protocol("malformed profile JSON".into()))?;
+                let peer_supports_recall = profile.features.iter().any(|f| f == FEATURE_RECALL);
+                self.peer_features = profile.features;
+                update_snapshot(&self.snapshot, |snapshot| {
+                    snapshot.peer_supports_recall = peer_supports_recall;
+                });
+                if profile.name.is_empty() {
+                    return Ok(None);
+                }
                 self.peer_name = Some(profile.name.clone());
                 update_snapshot(&self.snapshot, |snapshot| {
                     snapshot.peer_name = Some(profile.name.clone());
                 });
-                let _ = self
-                    .events
-                    .send(ConnectionEvent::PeerName { name: profile.name });
+                let _ = self.events.send(ConnectionEvent::PeerName {
+                    name: profile.name,
+                    supports_recall: peer_supports_recall,
+                });
             }
             FrameType::Rekey => self.handle_rekey(frame).await?,
             FrameType::RekeyRequest => {
@@ -1929,6 +1955,59 @@ mod tests {
         )
         .unwrap();
         Frame::new(FrameType::Data, keys.epoch, payload).unwrap()
+    }
+
+    fn sealed_profile(actor: &Actor, counter: u32, payload: &[u8]) -> Frame {
+        let keys = actor.keys.as_ref().unwrap();
+        let payload = seal(
+            keys.peer_key(),
+            keys.peer_nonce_base(),
+            counter,
+            FrameType::Profile,
+            keys.epoch,
+            payload,
+        )
+        .unwrap();
+        Frame::new(FrameType::Profile, keys.epoch, payload).unwrap()
+    }
+
+    #[tokio::test]
+    async fn recall_is_refused_until_peer_declares_support() {
+        let mut actor = test_actor();
+        let (response, result) = oneshot::channel();
+        actor
+            .handle_command(Some(Command::SendRecall {
+                uid: "uid-1".into(),
+                response,
+            }))
+            .await
+            .unwrap();
+        assert!(matches!(result.await.unwrap(), Err(Error::Unsupported(_))));
+        assert!(!read_snapshot(&actor.snapshot).peer_supports_recall);
+
+        let legacy = serde_json::to_vec(&ProfileMessage {
+            name: "旧版对方".into(),
+            features: Vec::new(),
+        })
+        .unwrap();
+        actor
+            .handle_frame(sealed_profile(&actor, 1, &legacy))
+            .await
+            .unwrap();
+        assert_eq!(actor.peer_name.as_deref(), Some("旧版对方"));
+        assert!(!read_snapshot(&actor.snapshot).peer_supports_recall);
+
+        // 空显示名的 Profile 只携带能力声明，不覆盖已有名称
+        actor
+            .handle_frame(sealed_profile(
+                &actor,
+                2,
+                br#"{"name":"","features":["recall"]}"#,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(actor.peer_name.as_deref(), Some("旧版对方"));
+        assert!(read_snapshot(&actor.snapshot).peer_supports_recall);
     }
 
     #[test]

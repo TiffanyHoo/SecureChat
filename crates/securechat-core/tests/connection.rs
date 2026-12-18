@@ -235,6 +235,9 @@ async fn loopback_messages_and_peer_names_flow_in_both_directions() {
     })
     .await
     .unwrap();
+    // 双方都是新版本时，各自通过 Profile 得知对端支持撤回
+    assert!(pair.server.snapshot().peer_supports_recall);
+    assert!(pair.client.snapshot().peer_supports_recall);
     pair.client.disconnect().await.unwrap();
     pair.server.disconnect().await.unwrap();
 }

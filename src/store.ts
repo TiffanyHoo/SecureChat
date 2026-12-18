@@ -62,6 +62,8 @@ export interface SessionState {
   connectionState: ConnectionState;
   status: string;
   peerName: string;
+  /** 对端版本是否支持撤回；旧版未声明能力时为 false */
+  peerSupportsRecall: boolean;
   epoch: number;
   fingerprint: string;
   nextRotationUnixMs: number | null;
@@ -79,6 +81,7 @@ export const initialSessionState: SessionState = {
   connectionState: 'idle',
   status: '未连接',
   peerName: '',
+  peerSupportsRecall: false,
   epoch: 0,
   fingerprint: '',
   nextRotationUnixMs: null,
@@ -195,6 +198,7 @@ const applySnapshot = (state: SessionState, snapshot: SessionSnapshot): SessionS
     connectionState: snapshot.state,
     status: snapshot.status,
     peerName: snapshot.peerName,
+    peerSupportsRecall: snapshot.peerSupportsRecall,
     epoch: snapshot.epoch,
     fingerprint: snapshot.fingerprint,
     nextRotationUnixMs: snapshot.nextRotationUnixMs,
@@ -255,7 +259,11 @@ const applyEvent = (state: SessionState, event: SessionEvent): SessionState => {
         ),
       };
     case 'peer-name':
-      return { ...current, peerName: event.payload.name };
+      return {
+        ...current,
+        peerName: event.payload.name,
+        peerSupportsRecall: event.payload.supportsRecall,
+      };
     case 'key-rotated':
       return {
         ...current,

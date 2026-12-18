@@ -185,10 +185,16 @@ pub struct RecallMessage {
     pub uid: String,
 }
 
+/// Profile 中声明的能力名；对端未声明时视为不支持对应能力。
+pub const FEATURE_RECALL: &str = "recall";
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProfileMessage {
     pub name: String,
+    /// 本端支持的能力，如 [`FEATURE_RECALL`]；旧版会忽略该字段
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub features: Vec<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

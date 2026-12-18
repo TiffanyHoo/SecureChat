@@ -99,10 +99,22 @@ fn json_payloads_match_dotnet_camel_case() {
     );
     assert_eq!(
         serde_json::to_string(&ProfileMessage {
-            name: "Alice".into()
+            name: "Alice".into(),
+            features: Vec::new(),
         })
         .unwrap(),
         r#"{"name":"Alice"}"#
+    );
+    // 旧版发来的 Profile 没有 features 字段，解析后视为不支持任何能力
+    let legacy = serde_json::from_slice::<ProfileMessage>(br#"{"name":"Alice"}"#).unwrap();
+    assert!(legacy.features.is_empty());
+    assert_eq!(
+        serde_json::to_string(&ProfileMessage {
+            name: "Alice".into(),
+            features: vec![securechat_core::protocol::FEATURE_RECALL.into()],
+        })
+        .unwrap(),
+        r#"{"name":"Alice","features":["recall"]}"#
     );
     assert_eq!(
         serde_json::to_string(&OverMessage {

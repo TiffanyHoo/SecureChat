@@ -244,6 +244,7 @@ export default function App() {
         onCancelImage={(uid) => void cancelImage(uid)}
         onOpenImage={(url, uid) => void openImagePreview(url, uid)}
         onRecall={(uid) => void recallMessage(uid)}
+        canRecall={session.peerSupportsRecall}
         onReply={(uid) => {
           setReplyToUid(uid);
           messageInputRef.current?.focus();

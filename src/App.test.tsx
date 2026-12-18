@@ -48,6 +48,7 @@ const emptySnapshot: SessionSnapshot = {
   state: 'idle',
   status: '未连接',
   peerName: '',
+  peerSupportsRecall: true,
   epoch: 0,
   fingerprint: '',
   nextRotationUnixMs: null,
@@ -344,6 +345,18 @@ describe('App', () => {
     );
     expect(screen.getByLabelText('要撤回的消息')).toBeInTheDocument();
 
+    // 尚未收到对端的能力声明（如旧版）时撤回入口置灰，不会发出撤回请求
+    expect(screen.getByRole('button', { name: '撤回这条消息' })).toBeDisabled();
+    act(() => {
+      mocks.eventHandler?.({
+        sessionId: 1,
+        seq: 2,
+        kind: 'peer-name',
+        payload: { name: '对方', supportsRecall: true },
+      });
+    });
+    expect(screen.getByRole('button', { name: '撤回这条消息' })).toBeEnabled();
+
     fireEvent.click(screen.getByRole('button', { name: '撤回这条消息' }));
     await waitFor(() =>
       expect(mocks.recallMessage).toHaveBeenCalledWith(1, expect.any(String)),
@@ -354,13 +367,13 @@ describe('App', () => {
     act(() => {
       mocks.eventHandler?.({
         sessionId: 1,
-        seq: 2,
+        seq: 3,
         kind: 'message',
         payload: { uid: 'uid-peer', sender: '对方', content: '对方要撤回', sentAtUnixMs: 1 },
       });
       mocks.eventHandler?.({
         sessionId: 1,
-        seq: 3,
+        seq: 4,
         kind: 'recall',
         payload: { uid: 'uid-peer' },
       });

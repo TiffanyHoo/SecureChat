@@ -22,6 +22,8 @@ interface MessageListProps {
   onCancelImage?: (uid: string) => void;
   onReply?: (uid: string) => void;
   onRecall?: (uid: string) => void;
+  /** 对端版本是否支持撤回；不支持时撤回入口置灰 */
+  canRecall?: boolean;
   onOpenImage?: (url: string, uid?: string) => void;
 }
 
@@ -248,6 +250,7 @@ export function MessageList({
   onCancelImage,
   onReply,
   onRecall,
+  canRecall = true,
   onOpenImage,
 }: MessageListProps) {
   const listRef = useRef<HTMLOListElement>(null);
@@ -538,9 +541,10 @@ export function MessageList({
                     <button
                       type="button"
                       aria-label="撤回这条消息"
-                      title="撤回"
+                      title={canRecall ? '撤回' : '对方版本过低，不支持撤回'}
+                      disabled={!canRecall}
                       onClick={() => onRecall(recallUid)}
-                      className="pointer-events-none flex size-7 cursor-pointer items-center justify-center rounded-full border border-line bg-surface text-ink-muted shadow-sm hover:border-accent/60 hover:bg-surface-muted hover:text-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus group-hover:pointer-events-auto group-focus-within:pointer-events-auto [@media(hover:none)]:pointer-events-auto"
+                      className={`${canRecall ? 'cursor-pointer hover:border-accent/60 hover:bg-surface-muted hover:text-accent' : 'cursor-not-allowed opacity-50'} pointer-events-none flex size-7 items-center justify-center rounded-full border border-line bg-surface text-ink-muted shadow-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus group-hover:pointer-events-auto group-focus-within:pointer-events-auto [@media(hover:none)]:pointer-events-auto`}
                     >
                       <svg
                         viewBox="0 0 24 24"

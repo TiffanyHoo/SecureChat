@@ -10,6 +10,8 @@ pub enum Error {
     InvalidFrame(String),
     #[error("protocol error: {0}")]
     Protocol(String),
+    #[error("{0}")]
+    Unsupported(String),
     #[error("invalid room code: {0}")]
     InvalidRoomCode(String),
     #[error("invalid input: {0}")]

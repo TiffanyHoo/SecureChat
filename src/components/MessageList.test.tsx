@@ -144,6 +144,26 @@ describe('MessageList 消息撤回', () => {
     );
     expect(screen.queryByRole('button', { name: '撤回这条消息' })).not.toBeInTheDocument();
   });
+
+  it('对方版本不支持时撤回入口置灰且不可点击', () => {
+    const onRecall = vi.fn();
+    const mine: ChatMessage = { ...baseMessage, id: 'mine-1', kind: 'mine', uid: 'uid-mine' };
+    render(
+      <MessageList
+        messages={[mine]}
+        onRespondOver={() => {}}
+        onToggleReaction={() => {}}
+        onRecall={onRecall}
+        canRecall={false}
+      />,
+    );
+
+    const button = screen.getByRole('button', { name: '撤回这条消息' });
+    expect(button).toBeDisabled();
+    expect(button).toHaveAttribute('title', '对方版本过低，不支持撤回');
+    fireEvent.click(button);
+    expect(onRecall).not.toHaveBeenCalled();
+  });
 });
 
 describe('MessageList 消息分组', () => {

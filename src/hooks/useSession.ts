@@ -333,6 +333,10 @@ export function useSession() {
         (message) => message.uid === uid && message.kind === 'mine',
       );
       if (!target) return;
+      if (!current.peerSupportsRecall) {
+        dispatch({ type: 'command-error', message: '撤回失败：对方版本过低，不支持撤回' });
+        return;
+      }
       const sessionId = current.sessionId;
       try {
         await api.recallMessage(sessionId, uid);
