@@ -13,7 +13,7 @@ path = "src/lib.rs"
 aes-gcm = "0.10"
 base64 = "0.22"
 hkdf = "0.12"
-hmac = "0.12"
+hmac = "0.13"
 if-addrs = "0.13"
 p256 = { version = "0.13", features = ["ecdh", "pkcs8"] }
 rand = "0.8"
