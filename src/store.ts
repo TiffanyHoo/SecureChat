@@ -20,11 +20,21 @@ export interface Attachment {
   size: number;
   width?: number;
   height?: number;
+  /** 通用文件名；仅文件消息携带 */
+  name?: string;
+  /** 文件保存对话框是否打开 */
+  saving?: boolean;
+  /** 已保存到的路径 */
+  savedPath?: string;
   url?: string;
   status: AttachmentStatus;
   progress: number;
   error?: string;
 }
+
+/** 通用文件（非图片）：内容不进入前端，接收后需保存到本地 */
+export const isFileAttachment = (attachment: Pick<Attachment, 'name'>) =>
+  typeof attachment.name === 'string' && attachment.name.length > 0;
 
 export interface MessageReaction {
   reaction: string;
@@ -48,12 +58,18 @@ const QUOTE_MAX_CHARS = 80;
 
 /** 引用块摘要：图片显示占位，文本折叠空白并截断 */
 export const quoteSummary = (message: Pick<ChatMessage, 'content' | 'attachment'>) => {
-  if (message.attachment) return '[图片]';
+  if (message.attachment) return isFileAttachment(message.attachment) ? '[文件]' : '[图片]';
   const chars = Array.from(message.content.replace(/\s+/g, ' ').trim());
   return chars.length > QUOTE_MAX_CHARS
     ? `${chars.slice(0, QUOTE_MAX_CHARS).join('')}…`
     : chars.join('');
 };
+
+/**
+ * 文件消息是否开放撤回。撤回链路对文字、图片、文件统一可用，这里只控制入口；
+ * 需与 Rust 侧 `protocol::FILE_RECALL_ENABLED` 保持一致。
+ */
+export const FILE_RECALL_ENABLED = true;
 
 export interface SessionState {
   sessionId: number | null;
@@ -62,8 +78,15 @@ export interface SessionState {
   connectionState: ConnectionState;
   status: string;
   peerName: string;
-  /** 对端版本是否支持撤回；旧版未声明能力时为 false */
+  /** 对端可确认支持撤回（已声明能力，或按版本推断支持）；其余情况为 false */
   peerSupportsRecall: boolean;
+  /** 对端是否支持撤回无法确认：未声明能力且未上报版本（可能是 1.9.0，也可能是更早的不支持版本） */
+  peerRecallUnknown: boolean;
+  /** 等待用户确认是否强制撤回的消息；非空时显示撤回确认条 */
+  recallConfirmUid: string | null;
+  /** 对端是否声明支持通用文件传输；旧版对端为 false */
+  /** 对端是否声明支持通用文件传输；旧版对端为 false */
+  peerSupportsFile: boolean;
   epoch: number;
   fingerprint: string;
   nextRotationUnixMs: number | null;
@@ -82,6 +105,9 @@ export const initialSessionState: SessionState = {
   status: '未连接',
   peerName: '',
   peerSupportsRecall: false,
+  peerRecallUnknown: false,
+  recallConfirmUid: null,
+  peerSupportsFile: false,
   epoch: 0,
   fingerprint: '',
   nextRotationUnixMs: null,
@@ -112,11 +138,22 @@ export type SessionAction =
       height?: number;
       url: string;
     }
+  | {
+      type: 'local-file';
+      sender: string;
+      uid: string;
+      mime: string;
+      name: string;
+      size: number;
+    }
   | { type: 'attachment-progress'; uid: string; transferred: number; total: number }
   | { type: 'attachment-sent'; uid: string }
   | { type: 'attachment-hydrated'; uid: string; url: string; mime: string; width?: number; height?: number }
   | { type: 'attachment-failed'; uid: string; reason: string }
   | { type: 'attachment-cancelled'; uid: string }
+  | { type: 'file-save-started'; uid: string }
+  | { type: 'file-saved'; uid: string; path: string }
+  | { type: 'file-save-cancelled'; uid: string }
   | { type: 'command-error'; message: string; status?: string }
   | { type: 'over-requested' }
   | { type: 'over-cancelled' }
@@ -128,6 +165,9 @@ export type SessionAction =
   | { type: 'copied'; ok: boolean }
   | { type: 'toggle-reaction'; uid: string; reaction: string }
   | { type: 'recall'; uid: string }
+  | { type: 'recall-request'; uid: string }
+  | { type: 'recall-confirm-cancel' }
+  | { type: 'peer-recall-confirmed' }
   | { type: 'local-disconnected' };
 
 const toggleReaction = (messages: ChatMessage[], uid: string, reaction: string, self: boolean) =>
@@ -199,10 +239,12 @@ const applySnapshot = (state: SessionState, snapshot: SessionSnapshot): SessionS
     status: snapshot.status,
     peerName: snapshot.peerName,
     peerSupportsRecall: snapshot.peerSupportsRecall,
+    peerRecallUnknown: snapshot.peerRecallUnknown,
     epoch: snapshot.epoch,
     fingerprint: snapshot.fingerprint,
     nextRotationUnixMs: snapshot.nextRotationUnixMs,
   };
+  if (snapshot.peerSupportsRecall) next.recallConfirmUid = null;
   return snapshot.state === 'established' && state.connectionState !== 'established'
     ? withSystem(next, '已连接，通信已加密。')
     : next;
@@ -263,6 +305,8 @@ const applyEvent = (state: SessionState, event: SessionEvent): SessionState => {
         ...current,
         peerName: event.payload.name,
         peerSupportsRecall: event.payload.supportsRecall,
+        peerRecallUnknown: event.payload.recallUnknown === true,
+        peerSupportsFile: event.payload.supportsFile === true,
       };
     case 'key-rotated':
       return {
@@ -301,12 +345,12 @@ const applyEvent = (state: SessionState, event: SessionEvent): SessionState => {
           return current;
       }
     case 'attachment-started': {
-      const { uid, mime, size, direction, from } = event.payload;
+      const { uid, mime, size, direction, from, name } = event.payload;
       const existing = current.messages.some((message) => message.uid === uid);
       if (existing) {
         return {
           ...current,
-          messages: updateAttachment(current.messages, uid, { mime, size }),
+          messages: updateAttachment(current.messages, uid, { mime, size, name: name ?? undefined }),
         };
       }
       if (direction !== 'inbound') return current;
@@ -325,6 +369,7 @@ const applyEvent = (state: SessionState, event: SessionEvent): SessionState => {
               id: uid,
               mime,
               size,
+              name: name ?? undefined,
               status: 'receiving',
               progress: 0,
             },
@@ -349,7 +394,7 @@ const applyEvent = (state: SessionState, event: SessionEvent): SessionState => {
         }),
       };
     case 'attachment-ready': {
-      const { uid, mime, size, width, height } = event.payload;
+      const { uid, mime, size, width, height, name, file } = event.payload;
       return {
         ...current,
         messages: updateAttachment(current.messages, uid, {
@@ -357,7 +402,9 @@ const applyEvent = (state: SessionState, event: SessionEvent): SessionState => {
           size,
           width,
           height,
-          status: 'receiving',
+          name: name ?? undefined,
+          // 通用文件已完整落盘，无需再拉取内容
+          status: file ? 'ready' : 'receiving',
           progress: 1,
         }),
       };
@@ -377,6 +424,7 @@ const applyEvent = (state: SessionState, event: SessionEvent): SessionState => {
         status: `已断开：${event.payload.reason}`,
         nextRotationUnixMs: null,
         generatedCode: '',
+        recallConfirmUid: null,
         overPhase: 'idle',
         overEnding: false,
         rekeying: false,
@@ -414,6 +462,32 @@ export function sessionReducer(state: SessionState, action: SessionAction): Sess
             sentAtUnixMs: Date.now(),
             uid: action.uid,
             ...(action.replyTo ? { replyTo: action.replyTo } : {}),
+          },
+        ],
+      };
+    }
+    case 'local-file': {
+      const localSeq = state.localSeq + 1;
+      return {
+        ...state,
+        localSeq,
+        messages: [
+          ...state.messages,
+          {
+            id: `local-${state.sessionId ?? 0}-${localSeq}`,
+            kind: 'mine',
+            sender: action.sender,
+            content: '',
+            sentAtUnixMs: Date.now(),
+            uid: action.uid,
+            attachment: {
+              id: action.uid,
+              mime: action.mime,
+              size: action.size,
+              name: action.name,
+              status: 'sending',
+              progress: 0,
+            },
           },
         ],
       };
@@ -491,6 +565,24 @@ export function sessionReducer(state: SessionState, action: SessionAction): Sess
           error: '已取消',
         }),
       };
+    case 'file-save-started':
+      return {
+        ...state,
+        messages: updateAttachment(state.messages, action.uid, { saving: true }),
+      };
+    case 'file-saved':
+      return {
+        ...state,
+        messages: updateAttachment(state.messages, action.uid, {
+          saving: false,
+          savedPath: action.path,
+        }),
+      };
+    case 'file-save-cancelled':
+      return {
+        ...state,
+        messages: updateAttachment(state.messages, action.uid, { saving: false }),
+      };
     case 'toggle-reaction':
       return {
         ...state,
@@ -501,6 +593,13 @@ export function sessionReducer(state: SessionState, action: SessionAction): Sess
         ...state,
         messages: replaceWithRecall(state.messages, action.uid, 'mine', '你撤回了一条消息'),
       };
+    case 'recall-request':
+      return { ...state, recallConfirmUid: action.uid };
+    case 'recall-confirm-cancel':
+      return { ...state, recallConfirmUid: null };
+    case 'peer-recall-confirmed':
+      // 对端能力未知时由用户确认过一次，本次会话内不再重复询问
+      return { ...state, peerSupportsRecall: true, peerRecallUnknown: false, recallConfirmUid: null };
     case 'command-error':
       return withSystem({ ...state, ...(action.status ? { status: action.status } : {}) }, action.message);
     case 'over-requested':

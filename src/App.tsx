@@ -6,7 +6,7 @@ import { NameSetup, loadDisplayName, saveDisplayName } from './components/NameSe
 import { useSession } from './hooks/useSession';
 import { buttonOver, buttonPrimary, buttonSecondary, buttonText } from './ui/ui';
 import { breathPulse, springEnter, springPop, statusRipple } from './ui/motion';
-import { isConnected, isBusy, quoteSummary } from './store';
+import { formatCountdown, isConnected, isBusy, quoteSummary } from './store';
 
 const MESSAGE_MAX_LINES = 3;
 
@@ -22,22 +22,31 @@ export default function App() {
   // 引用回复（issue #13）：仅保存被回复消息的 uid，展示内容从消息列表实时解析
   const [replyToUid, setReplyToUid] = useState<string | null>(null);
   const [copiedFlash, setCopiedFlash] = useState(false);
+  const [now, setNow] = useState(Date.now());
   const {
     state: session,
     createRoom,
     joinRoom,
     disconnect,
     sendMessage,
+    recallMessage,
+    cancelRecallConfirm,
     sendImage,
-    openImagePreview,
+    sendAttachment,
+    saveFile,
     cancelImage,
     sendReaction,
-    recallMessage,
+    rekeyNow,
     requestOver,
     cancelOver,
     respondOver,
     copyRoomCode,
   } = useSession();
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   const connected = isConnected(session);
   const busy = isBusy(session);
@@ -49,7 +58,6 @@ export default function App() {
   useEffect(() => {
     if (replyToUid !== null && !replyTarget) setReplyToUid(null);
   }, [replyToUid, replyTarget]);
-  const fileInputRef = useRef<HTMLInputElement>(null);
   const messageInputRef = useRef<HTMLTextAreaElement>(null);
   const changeConfig = (field: keyof ConnectionConfig, value: string) => {
     setConfig((current) => ({ ...current, [field]: value }));
@@ -110,6 +118,7 @@ export default function App() {
     copyFlashTimer.current = window.setTimeout(() => setCopiedFlash(false), 1600);
   };
 
+  // 拖放到窗口的图片直接发送
   const handleImageFile = (file: File | undefined) => {
     if (!file || !connected || sendingImage) return;
     void sendImage(config.displayName.trim(), file);
@@ -117,6 +126,7 @@ export default function App() {
 
   useEffect(() => {
     if (!connected || sendingImage) return;
+    // 拖放或粘贴的截图按图片直接发送
     const onPaste = (event: ClipboardEvent) => {
       const file = Array.from(event.clipboardData?.files ?? []).find((entry) =>
         entry.type.startsWith('image/'),
@@ -156,7 +166,7 @@ export default function App() {
       initial={{ opacity: 0, y: 10 }}
       animate={{ opacity: 1, y: 0 }}
       transition={springEnter}
-      className="grid h-dvh w-full grid-rows-[auto_minmax(0,1fr)_auto] bg-bg font-sans text-ink"
+      className="grid h-dvh w-full grid-rows-[auto_minmax(0,1fr)_auto_auto] bg-bg font-sans text-ink"
       onDragOver={(event) => event.preventDefault()}
       onDrop={(event) => {
         event.preventDefault();
@@ -241,10 +251,13 @@ export default function App() {
         messages={session.messages}
         onRespondOver={(accept) => void respondOver(accept)}
         onToggleReaction={(uid, reaction) => void sendReaction(uid, reaction)}
-        onCancelImage={(uid) => void cancelImage(uid)}
-        onOpenImage={(url, uid) => void openImagePreview(url, uid)}
         onRecall={(uid) => void recallMessage(uid)}
-        canRecall={session.peerSupportsRecall}
+        canRecall={session.peerSupportsRecall || session.peerRecallUnknown}
+        recallConfirmUid={session.recallConfirmUid}
+        onRecallConfirm={() => void recallMessage(session.recallConfirmUid ?? '', true)}
+        onRecallCancel={cancelRecallConfirm}
+        onCancelImage={(uid) => void cancelImage(uid)}
+        onSaveFile={(uid, name) => void saveFile(uid, name)}
         onReply={(uid) => {
           setReplyToUid(uid);
           messageInputRef.current?.focus();
@@ -277,15 +290,14 @@ export default function App() {
             </button>
           </div>
         )}
-        {/* 按钮与输入框底部对齐，输入框增高时按钮保持自身高度（issue #14） */}
-        <div className="flex items-end gap-2">
+        <div className="flex gap-2">
         <button
           type="button"
           className={`${buttonSecondary} px-3`}
-          onClick={() => fileInputRef.current?.click()}
+          onClick={() => void sendAttachment(config.displayName.trim())}
           disabled={!connected || sendingImage}
-          aria-label="发送图片"
-          title={sendingImage ? '上一张图片还在发送' : '发送图片'}
+          aria-label="发送附件"
+          title={sendingImage ? '传输中…' : '发送附件'}
         >
           <svg
             viewBox="0 0 24 24"
@@ -300,16 +312,6 @@ export default function App() {
             <path d="M21.44 11.05 12.25 20.24a6 6 0 0 1-8.49-8.49l9.2-9.19a4 4 0 0 1 5.65 5.66l-9.2 9.19a2 2 0 0 1-2.82-2.83l8.49-8.48" />
           </svg>
         </button>
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept="image/png,image/jpeg,image/gif,image/webp"
-          className="sr-only"
-          onChange={(event) => {
-            handleImageFile(event.currentTarget.files?.[0]);
-            event.currentTarget.value = '';
-          }}
-        />
         <label htmlFor="message-input" className="sr-only">
           消息内容
         </label>
@@ -345,6 +347,22 @@ export default function App() {
         </button>
         </div>
       </form>
+
+      <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-line bg-surface-muted px-4 py-2 text-xs text-ink-muted">
+        <span className="min-w-0 [overflow-wrap:anywhere]">
+          {connected
+            ? `加密纪元 ${session.epoch} · 密钥指纹 ${session.fingerprint} · ${formatCountdown(session.nextRotationUnixMs, now)} 后自动换钥`
+            : '正在建立安全会话…'}
+        </span>
+        <button
+          type="button"
+          className="inline-flex cursor-pointer items-center justify-center whitespace-nowrap rounded-lg border border-line bg-surface px-3 py-1.5 text-xs font-medium text-ink shadow-sm transition hover:bg-surface-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus disabled:pointer-events-none disabled:opacity-50"
+          disabled={!connected || session.rekeying}
+          onClick={() => void rekeyNow()}
+        >
+          {session.rekeying ? '换钥中…' : '立即换钥'}
+        </button>
+      </footer>
     </motion.main>
   );
 }

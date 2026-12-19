@@ -106,6 +106,7 @@ pub struct SessionSnapshot {
     status: String,
     peer_name: String,
     peer_supports_recall: bool,
+    peer_recall_unknown: bool,
     epoch: u32,
     fingerprint: String,
     next_rotation_unix_ms: Option<i64>,
@@ -120,6 +121,7 @@ impl Default for SessionSnapshot {
             status: "未连接".into(),
             peer_name: String::new(),
             peer_supports_recall: false,
+            peer_recall_unknown: false,
             epoch: 0,
             fingerprint: String::new(),
             next_rotation_unix_ms: None,
@@ -251,6 +253,7 @@ pub fn get_snapshot(state: State<'_, AppState>) -> SessionSnapshot {
         status,
         peer_name: snapshot.peer_name.unwrap_or_default(),
         peer_supports_recall: snapshot.peer_supports_recall,
+        peer_recall_unknown: snapshot.peer_recall_unknown,
         epoch: snapshot.epoch,
         fingerprint: snapshot.fingerprint,
         next_rotation_unix_ms: snapshot.next_rotation_unix_ms,
@@ -345,6 +348,125 @@ pub async fn cancel_image(
         .map_err(to_message)
 }
 
+#[derive(serde::Serialize)]
+pub struct PickedFile {
+    pub path: String,
+    pub name: String,
+    pub size: u64,
+}
+
+/// 通过系统对话框选择一个本地文件；返回真实路径，内容后续由核心层按分片读盘
+#[tauri::command]
+pub async fn pick_file(app: AppHandle) -> Result<Option<PickedFile>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    // blocking_* 不能在主线程调用；异步命令运行在运行时线程上
+    let Some(picked) = app
+        .dialog()
+        .file()
+        .set_title("选择要发送的图片或文件")
+        .blocking_pick_file()
+    else {
+        return Ok(None);
+    };
+    let path = picked.into_path().map_err(|error| error.to_string())?;
+    let metadata = std::fs::metadata(&path).map_err(|error| format!("无法读取文件：{error}"))?;
+    if !metadata.is_file() {
+        return Err("请选择文件".into());
+    }
+    let name = path
+        .file_name()
+        .and_then(|value| value.to_str())
+        .map(securechat_core::attachment::sanitize_file_name)
+        .filter(|name| securechat_core::attachment::is_valid_file_name(name))
+        .ok_or_else(|| "文件名无效".to_string())?;
+    Ok(Some(PickedFile {
+        path: path.to_string_lossy().into_owned(),
+        name: name.to_string(),
+        size: metadata.len(),
+    }))
+}
+
+/// 读取所选图片的内容，供前端预览并按图片通道发送。
+/// 仅接受不超过单条附件上限的常见图片格式，其它路径一律拒绝。
+#[tauri::command]
+pub fn read_image_file(path: String) -> Result<tauri::ipc::Response, String> {
+    let path = std::path::PathBuf::from(path);
+    let is_image = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .is_some_and(|value| {
+            matches!(
+                value.to_ascii_lowercase().as_str(),
+                "png" | "jpg" | "jpeg" | "gif" | "webp"
+            )
+        });
+    let metadata = std::fs::metadata(&path).map_err(|error| format!("无法读取文件：{error}"))?;
+    if !is_image || !metadata.is_file() {
+        return Err("不是可发送的图片".into());
+    }
+    if metadata.len() > securechat_core::attachment::MAX_ATTACHMENT_SIZE as u64 {
+        return Err("图片超过单条附件大小上限".into());
+    }
+    let bytes = std::fs::read(&path).map_err(|error| format!("读取图片失败：{error}"))?;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+#[tauri::command]
+pub async fn send_file(
+    state: State<'_, AppState>,
+    session_id: u64,
+    uid: String,
+    mime: String,
+    name: String,
+    path: String,
+) -> Result<(), String> {
+    let session = state.get(session_id)?;
+    session
+        .connection
+        .send_file(uid, mime, name, std::path::PathBuf::from(path))
+        .await
+        .map_err(to_message)
+}
+
+/// 把已接收的暂存文件保存到用户选择的位置；成功后临时文件不再保留
+#[tauri::command]
+pub async fn save_file(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    session_id: u64,
+    attachment_id: String,
+    file_name: String,
+) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let session = state.get(session_id)?;
+    let Some(source) = session.attachments.path(&attachment_id) else {
+        return Err("文件不存在或已清理".into());
+    };
+    let file_name = securechat_core::attachment::sanitize_file_name(&file_name);
+    let Some(target) = app
+        .dialog()
+        .file()
+        .set_title("保存接收的文件")
+        .set_file_name(&file_name)
+        .blocking_save_file()
+    else {
+        return Ok(None);
+    };
+    let target = target.into_path().map_err(|error| error.to_string())?;
+    let saved = tauri::async_runtime::spawn_blocking(move || {
+        // 临时目录与目标可能不在同一卷，rename 失败时退回复制
+        if std::fs::rename(&source, &target).is_err() {
+            std::fs::copy(&source, &target).map_err(|error| format!("保存失败：{error}"))?;
+            let _ = std::fs::remove_file(&source);
+        }
+        Ok::<_, String>(target.to_string_lossy().into_owned())
+    })
+    .await
+    .map_err(|error| error.to_string())??;
+    session.attachments.remove(&attachment_id);
+    Ok(Some(saved))
+}
+
 #[tauri::command]
 pub fn get_attachment(
     state: State<'_, AppState>,
@@ -352,11 +474,11 @@ pub fn get_attachment(
     attachment_id: String,
 ) -> Result<tauri::ipc::Response, String> {
     let session = state.get(session_id)?;
-    let stored = session
+    let source = session
         .attachments
         .take(&attachment_id)
         .ok_or_else(|| "图片不存在或已释放".to_string())?;
-    Ok(tauri::ipc::Response::new(stored.bytes))
+    Ok(tauri::ipc::Response::new(source.bytes))
 }
 
 #[tauri::command]
@@ -421,6 +543,8 @@ pub async fn recall_message(
     state: State<'_, AppState>,
     session_id: u64,
     uid: String,
+    // 对端能力未知（可能是 1.9.0）时，用户确认后置为 true 强制发送
+    force: Option<bool>,
 ) -> Result<(), String> {
     if uid.trim().is_empty() {
         return Err("无效的消息标识".into());
@@ -428,7 +552,7 @@ pub async fn recall_message(
     let session = state.get(session_id)?;
     session
         .connection
-        .recall_message(uid)
+        .recall_message(uid, force.unwrap_or(false))
         .await
         .map_err(to_message)
 }

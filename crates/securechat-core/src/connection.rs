@@ -7,7 +7,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rand::{rngs::OsRng, RngCore};
 use serde::{Deserialize, Serialize};
-use tokio::io::AsyncWriteExt;
+use sha2::{Digest, Sha256};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, oneshot};
@@ -28,7 +29,8 @@ use crate::crypto::{
 use crate::diag::{self, DiagLevel};
 use crate::protocol::{
     read_frame, write_frame, ChatMessage, Frame, FrameType, OverMessage, ProfileMessage,
-    ReactionMessage, RecallMessage, FEATURE_RECALL,
+    ReactionMessage, RecallMessage, recall_support, FEATURE_FILE, FEATURE_RECALL,
+    FILE_RECALL_ENABLED, RecallSupport,
 };
 use crate::{Error, Result};
 
@@ -111,8 +113,12 @@ pub enum ConnectionEvent {
     },
     PeerName {
         name: String,
-        /// 对端是否声明支持撤回（旧版未声明时为 false）
+        /// 对端是否可确认支持撤回（已声明能力，或按版本推断支持）
         supports_recall: bool,
+        /// 对端是否支持撤回无法确认：未声明能力且未上报版本
+        recall_unknown: bool,
+        /// 对端是否声明支持通用文件传输（旧版未声明时为 false）
+        supports_file: bool,
     },
     KeyRotated {
         epoch: u32,
@@ -136,6 +142,8 @@ pub enum ConnectionEvent {
         chunks: u32,
         direction: String,
         from: String,
+        /// 文件名；图片为 None
+        name: Option<String>,
     },
     AttachmentProgress {
         uid: String,
@@ -151,7 +159,11 @@ pub enum ConnectionEvent {
         size: u64,
         width: u32,
         height: u32,
+        /// 图片内容；通用文件为空，内容在 `path`
         bytes: Vec<u8>,
+        name: Option<String>,
+        /// 通用文件落盘的临时文件路径；图片为 None
+        path: Option<std::path::PathBuf>,
     },
     AttachmentFailed {
         uid: String,
@@ -171,8 +183,12 @@ pub struct ConnectionSnapshot {
     pub peer_name: Option<String>,
     pub next_rotation_unix_ms: Option<i64>,
     pub local_port: Option<u16>,
-    /// 对端通过 Profile 声明支持撤回；未声明（含旧版）时为 false
+    /// 对端可确认支持撤回（已声明能力，或按版本推断支持）；其余情况为 false
     pub peer_supports_recall: bool,
+    /// 对端是否支持撤回无法确认：未声明能力且未上报版本（可能是 1.9.0，也可能是更早的不支持版本）
+    pub peer_recall_unknown: bool,
+    /// 对端通过 Profile 声明支持通用文件传输；未声明（含旧版）时为 false
+    pub peer_supports_file: bool,
 }
 
 impl ConnectionSnapshot {
@@ -185,6 +201,8 @@ impl ConnectionSnapshot {
             next_rotation_unix_ms: None,
             local_port,
             peer_supports_recall: false,
+            peer_recall_unknown: false,
+            peer_supports_file: false,
         }
     }
 }
@@ -209,6 +227,8 @@ enum Command {
     },
     SendRecall {
         uid: String,
+        /// 对端能力未知时由用户确认后强制发送
+        force: bool,
         response: Response,
     },
     SendAttachment {
@@ -217,6 +237,14 @@ enum Command {
         width: u32,
         height: u32,
         bytes: Vec<u8>,
+        response: Response,
+    },
+    /// 发送本地文件：内容按分片从磁盘读取，不整体载入内存（issue #24）
+    SendFile {
+        uid: String,
+        mime: String,
+        name: String,
+        path: std::path::PathBuf,
         response: Response,
     },
     CancelAttachment {
@@ -425,11 +453,14 @@ impl SecureConnection {
         result.await.map_err(|_| Error::Closed)?
     }
 
-    pub async fn recall_message(&self, uid: impl Into<String>) -> Result<()> {
+    /// `force` 仅在 [`crate::protocol::RecallSupport::Unknown`] 时生效，
+    /// 用于对端可能是 1.9.0（支持撤回但未声明）的场景。
+    pub async fn recall_message(&self, uid: impl Into<String>, force: bool) -> Result<()> {
         let (response, result) = oneshot::channel();
         self.commands
             .send(Command::SendRecall {
                 uid: uid.into(),
+                force,
                 response,
             })
             .await
@@ -453,6 +484,27 @@ impl SecureConnection {
                 width,
                 height,
                 bytes,
+                response,
+            })
+            .await
+            .map_err(|_| Error::Closed)?;
+        result.await.map_err(|_| Error::Closed)?
+    }
+
+    pub async fn send_file(
+        &self,
+        uid: impl Into<String>,
+        mime: impl Into<String>,
+        name: impl Into<String>,
+        path: impl Into<std::path::PathBuf>,
+    ) -> Result<()> {
+        let (response, result) = oneshot::channel();
+        self.commands
+            .send(Command::SendFile {
+                uid: uid.into(),
+                mime: mime.into(),
+                name: name.into(),
+                path: path.into(),
                 response,
             })
             .await
@@ -594,18 +646,35 @@ impl SessionEnd {
     }
 }
 
+enum OutboundSource {
+    Memory(Vec<u8>),
+    File(tokio::fs::File),
+}
+
 struct OutboundAttachment {
     meta: AttachmentMeta,
-    bytes: Vec<u8>,
+    source: OutboundSource,
     meta_payload: Vec<u8>,
     next_chunk: u32,
     meta_sent: bool,
     last_progress_chunk: u32,
 }
 
+enum InboundSink {
+    Memory(Vec<u8>),
+    /// 通用文件直接写入临时文件，边写边算哈希，不在内存中重组（issue #24）
+    File(Box<InboundFile>),
+}
+
+struct InboundFile {
+    file: tokio::fs::File,
+    hasher: Sha256,
+    path: std::path::PathBuf,
+}
+
 struct InboundAttachment {
     meta: AttachmentMeta,
-    buffer: Vec<u8>,
+    sink: InboundSink,
     next_chunk: u32,
     last_at: Instant,
     last_progress_chunk: u32,
@@ -642,6 +711,8 @@ struct Actor {
     my_name: String,
     peer_name: Option<String>,
     peer_features: Vec<String>,
+    /// 对端上报的应用版本；1.9.1 及之前的版本不会上报
+    peer_app_version: Option<String>,
     options: SecureChatOptions,
     events: mpsc::UnboundedSender<ConnectionEvent>,
     snapshot: Arc<RwLock<ConnectionSnapshot>>,
@@ -656,6 +727,10 @@ struct Actor {
     outbound_attachment: Option<OutboundAttachment>,
     inbound_attachments: HashMap<String, InboundAttachment>,
     inbound_uids: HashSet<String>,
+    /// 本会话已落盘的入站文件字节数，超过 [`attachment::MAX_SESSION_FILE_BYTES`] 后拒绝新的文件
+    inbound_file_bytes: u64,
+    /// 入站文件的临时目录，首次收到文件时创建
+    temp_dir: Option<std::path::PathBuf>,
     rekey: Option<RekeyState>,
     last_receive: Instant,
     last_send: Instant,
@@ -678,6 +753,7 @@ impl Actor {
             my_name,
             peer_name: None,
             peer_features: Vec::new(),
+            peer_app_version: None,
             options,
             events,
             snapshot,
@@ -692,6 +768,8 @@ impl Actor {
             outbound_attachment: None,
             inbound_attachments: HashMap::new(),
             inbound_uids: HashSet::new(),
+            inbound_file_bytes: 0,
+            temp_dir: None,
             rekey: None,
             last_receive: Instant::now(),
             last_send: Instant::now(),
@@ -805,6 +883,7 @@ impl Actor {
             | Some(Command::SendReaction { response, .. })
             | Some(Command::SendRecall { response, .. })
             | Some(Command::SendAttachment { response, .. })
+            | Some(Command::SendFile { response, .. })
             | Some(Command::CancelAttachment { response, .. })
             | Some(Command::SetDisplayName { response, .. })
             | Some(Command::Rekey { response }) => {
@@ -944,9 +1023,14 @@ impl Actor {
                 }
                 let _ = response.send(Ok(()));
             }
-            Some(Command::SendRecall { uid, response }) => {
-                // 未声明支持的旧版会因无法识别撤回帧而断开会话，因此直接拒绝
-                if !self.peer_supports_recall() {
+            Some(Command::SendRecall {
+                uid,
+                force,
+                response,
+            }) => {
+                // 明确不支持的对端会因无法识别撤回帧而断开会话，始终拒绝。
+                // 能力未知（可能是 1.9.0）时需用户确认后强制发送。
+                if !self.peer_supports_recall() && !(force && self.peer_recall_unknown()) {
                     let _ = response.send(Err(Error::Unsupported(
                         "peer does not support recall".into(),
                     )));
@@ -977,6 +1061,16 @@ impl Actor {
                     let _ = response.send(Err(error));
                 }
             },
+            Some(Command::SendFile {
+                uid,
+                mime,
+                name,
+                path,
+                response,
+            }) => {
+                let result = self.enqueue_file(uid, mime, name, path).await;
+                let _ = response.send(result);
+            }
             Some(Command::CancelAttachment { uid, response }) => {
                 let result = self.cancel_attachment(uid).await;
                 let _ = response.send(result);
@@ -1011,14 +1105,21 @@ impl Actor {
     }
 
     fn peer_supports_recall(&self) -> bool {
-        self.peer_features.iter().any(|f| f == FEATURE_RECALL)
+        recall_support(&self.peer_features, self.peer_app_version.as_deref())
+            == RecallSupport::Supported
+    }
+
+    fn peer_recall_unknown(&self) -> bool {
+        recall_support(&self.peer_features, self.peer_app_version.as_deref())
+            == RecallSupport::Unknown
     }
 
     /// 发送携带显示名和能力声明的 Profile
     async fn send_profile(&mut self) -> Result<()> {
         let payload = serde_json::to_vec(&ProfileMessage {
             name: self.my_name.clone(),
-            features: vec![FEATURE_RECALL.to_string()],
+            features: vec![FEATURE_RECALL.to_string(), FEATURE_FILE.to_string()],
+            app_version: Some(env!("CARGO_PKG_VERSION").to_string()),
         })
         .map_err(|error| Error::Protocol(error.to_string()))?;
         self.send_encrypted(FrameType::Profile, &payload).await
@@ -1047,10 +1148,16 @@ impl Actor {
                 let plaintext = self.decrypt_incoming(&frame)?;
                 let profile: ProfileMessage = serde_json::from_slice(&plaintext)
                     .map_err(|_| Error::Protocol("malformed profile JSON".into()))?;
-                let peer_supports_recall = profile.features.iter().any(|f| f == FEATURE_RECALL);
+                let support = recall_support(&profile.features, profile.app_version.as_deref());
+                let peer_supports_recall = support == RecallSupport::Supported;
+                let peer_recall_unknown = support == RecallSupport::Unknown;
+                let peer_supports_file = profile.features.iter().any(|f| f == FEATURE_FILE);
                 self.peer_features = profile.features;
+                self.peer_app_version = profile.app_version;
                 update_snapshot(&self.snapshot, |snapshot| {
                     snapshot.peer_supports_recall = peer_supports_recall;
+                    snapshot.peer_recall_unknown = peer_recall_unknown;
+                    snapshot.peer_supports_file = peer_supports_file;
                 });
                 if profile.name.is_empty() {
                     return Ok(None);
@@ -1062,6 +1169,8 @@ impl Actor {
                 let _ = self.events.send(ConnectionEvent::PeerName {
                     name: profile.name,
                     supports_recall: peer_supports_recall,
+                    recall_unknown: peer_recall_unknown,
+                    supports_file: peer_supports_file,
                 });
             }
             FrameType::Rekey => self.handle_rekey(frame).await?,
@@ -1105,8 +1214,9 @@ impl Actor {
                 let plaintext = self.decrypt_incoming(&frame)?;
                 let recall: RecallMessage = serde_json::from_slice(&plaintext)
                     .map_err(|_| Error::Protocol("malformed recall JSON".into()))?;
+                // 未登记的 uid（不存在或为通用文件）直接忽略，不回任何事件
                 if self.inbound_uids.remove(&recall.uid) {
-                    self.inbound_attachments.remove(&recall.uid);
+                    self.take_inbound(&recall.uid);
                     let _ = self
                         .events
                         .send(ConnectionEvent::Recall { uid: recall.uid });
@@ -1151,6 +1261,7 @@ impl Actor {
             sha256: attachment::sha256_hex(&bytes),
             width,
             height,
+            name: None,
         };
         meta.validate()
             .map_err(|error| Error::InvalidInput(error.to_string()))?;
@@ -1166,10 +1277,96 @@ impl Actor {
             chunks: meta.chunks,
             direction: "outbound".into(),
             from: self.my_name.clone(),
+            name: None,
         };
         self.outbound_attachment = Some(OutboundAttachment {
             meta,
-            bytes,
+            source: OutboundSource::Memory(bytes),
+            meta_payload,
+            next_chunk: 0,
+            meta_sent: false,
+            last_progress_chunk: 0,
+        });
+        let _ = self.events.send(event);
+        Ok(())
+    }
+
+    /// 通用文件：边读边算哈希，仅保留一个分片在内存中（issue #24）
+    async fn enqueue_file(
+        &mut self,
+        uid: String,
+        mime: String,
+        name: String,
+        path: std::path::PathBuf,
+    ) -> Result<()> {
+        if self.outbound_attachment.is_some() {
+            return Err(Error::InvalidInput("已有附件正在发送".into()));
+        }
+        let name = attachment::sanitize_file_name(&name);
+        if !attachment::is_valid_file_name(&name) {
+            return Err(Error::InvalidInput("文件名无效".into()));
+        }
+        let mime = if attachment::is_valid_file_mime(&mime) {
+            mime
+        } else {
+            "application/octet-stream".to_string()
+        };
+        let mut file = tokio::fs::File::open(&path)
+            .await
+            .map_err(|error| Error::InvalidInput(format!("无法读取文件：{error}")))?;
+        let size = file
+            .metadata()
+            .await
+            .map_err(|error| Error::InvalidInput(format!("无法读取文件：{error}")))?
+            .len();
+        if size == 0 || size > attachment::MAX_FILE_SIZE as u64 {
+            return Err(Error::InvalidInput("文件为空或超过 200 MB".into()));
+        }
+        let mut hasher = Sha256::new();
+        let mut buffer = vec![0_u8; ATTACHMENT_CHUNK_SIZE];
+        let mut remaining = size;
+        while remaining > 0 {
+            let target = remaining.min(ATTACHMENT_CHUNK_SIZE as u64) as usize;
+            file.read_exact(&mut buffer[..target])
+                .await
+                .map_err(|error| Error::InvalidInput(format!("读取文件失败：{error}")))?;
+            hasher.update(&buffer[..target]);
+            remaining -= target as u64;
+        }
+        let file = tokio::fs::File::open(&path)
+            .await
+            .map_err(|error| Error::InvalidInput(format!("无法读取文件：{error}")))?;
+        let chunks = attachment::expected_chunks(size)
+            .ok_or_else(|| Error::InvalidInput("文件分片数超出限制".into()))?;
+        let meta = AttachmentMeta {
+            uid,
+            mime,
+            size,
+            chunks,
+            sha256: attachment::hex_digest(hasher.finalize().into()),
+            width: 0,
+            height: 0,
+            name: Some(name),
+        };
+        meta.validate()
+            .map_err(|error| Error::InvalidInput(error.to_string()))?;
+        let meta_payload =
+            serde_json::to_vec(&meta).map_err(|error| Error::Protocol(error.to_string()))?;
+        if meta_payload.len() > MAX_ATTACHMENT_META_SIZE {
+            return Err(Error::InvalidInput("文件元数据过大".into()));
+        }
+        let event = ConnectionEvent::AttachmentStarted {
+            uid: meta.uid.clone(),
+            mime: meta.mime.clone(),
+            size: meta.size,
+            chunks: meta.chunks,
+            direction: "outbound".into(),
+            from: self.my_name.clone(),
+            name: meta.name.clone(),
+        };
+        self.outbound_attachment = Some(OutboundAttachment {
+            meta,
+            source: OutboundSource::File(file),
             meta_payload,
             next_chunk: 0,
             meta_sent: false,
@@ -1194,7 +1391,7 @@ impl Actor {
             self.emit_attachment_failed(&uid, AttachmentAbortReason::Cancelled);
             return Ok(());
         }
-        if self.inbound_attachments.remove(&uid).is_some() {
+        if self.take_inbound(&uid).is_some() {
             let _ = self
                 .send_abort(&uid, AttachmentAbortReason::Cancelled)
                 .await;
@@ -1202,6 +1399,43 @@ impl Actor {
             return Ok(());
         }
         Err(Error::InvalidInput("附件不存在或已结束".into()))
+    }
+
+    /// 移除入站附件并删除其临时文件
+    fn take_inbound(&mut self, uid: &str) -> Option<InboundAttachment> {
+        let inbound = self.inbound_attachments.remove(uid)?;
+        if let InboundSink::File(state) = &inbound.sink {
+            let path = state.path.clone();
+            tokio::spawn(async move {
+                let _ = tokio::fs::remove_file(path).await;
+            });
+        }
+        Some(inbound)
+    }
+
+    /// 会话结束时删除本连接的入站文件临时目录
+    async fn cleanup_temp_files(&self) {
+        if let Some(dir) = &self.temp_dir {
+            let _ = tokio::fs::remove_dir_all(dir).await;
+        }
+    }
+
+    /// 为入站通用文件创建临时文件；目录按进程 + 连接隔离，互不影响
+    async fn open_temp_file(&mut self, uid: &str) -> Result<(tokio::fs::File, std::path::PathBuf)> {
+        if self.temp_dir.is_none() {
+            let dir = attachment::temp_dir().join(rand::random::<u64>().to_string());
+            tokio::fs::create_dir_all(&dir).await?;
+            self.temp_dir = Some(dir);
+        }
+        let path = self.temp_dir.as_ref().expect("temp dir").join(format!("{uid}.part"));
+        // 同一 uid 不可能并存，残留文件直接覆盖
+        let file = tokio::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&path)
+            .await?;
+        Ok((file, path))
     }
 
     async fn pump_outbound_attachment(&mut self, max_chunks: usize) -> Result<()> {
@@ -1222,7 +1456,7 @@ impl Actor {
             let (uid, index, chunk_len, size, chunks) = {
                 let state = self.outbound_attachment.as_ref().expect("checked");
                 let start = state.next_chunk as usize * ATTACHMENT_CHUNK_SIZE;
-                let end = (start + ATTACHMENT_CHUNK_SIZE).min(state.bytes.len());
+                let end = (start + ATTACHMENT_CHUNK_SIZE).min(state.meta.size as usize);
                 (
                     state.meta.uid.clone(),
                     state.next_chunk,
@@ -1232,13 +1466,31 @@ impl Actor {
                 )
             };
             let payload = {
-                let state = self.outbound_attachment.as_ref().expect("checked");
-                let start = index as usize * ATTACHMENT_CHUNK_SIZE;
-                attachment::encode_attachment_chunk(
-                    &uid,
-                    index,
-                    &state.bytes[start..start + chunk_len],
-                )?
+                let state = self.outbound_attachment.as_mut().expect("checked");
+                let mut chunk = vec![0_u8; chunk_len];
+                match &mut state.source {
+                    OutboundSource::Memory(bytes) => {
+                        let start = index as usize * ATTACHMENT_CHUNK_SIZE;
+                        chunk.copy_from_slice(&bytes[start..start + chunk_len]);
+                    }
+                    OutboundSource::File(file) => {
+                        if let Err(error) = file.read_exact(&mut chunk).await {
+                            // 发送过程中文件被删除或改动：按本地取消处理，并通知对端
+                            self.outbound_attachment = None;
+                            let _ = self
+                                .send_abort(&uid, AttachmentAbortReason::Cancelled)
+                                .await;
+                            self.emit_attachment_failed(
+                                &uid,
+                                AttachmentAbortReason::Cancelled,
+                            );
+                            return Err(Error::InvalidInput(format!(
+                                "读取发送文件失败：{error}"
+                            )));
+                        }
+                    }
+                }
+                attachment::encode_attachment_chunk(&uid, index, &chunk)?
             };
             self.send_encrypted(FrameType::AttachmentChunk, &payload)
                 .await?;
@@ -1307,16 +1559,52 @@ impl Actor {
         }
 
         let uid = meta.uid.clone();
-        self.inbound_uids.insert(uid.clone());
+        // 图片始终可撤回；通用文件由 FILE_RECALL_ENABLED 开关控制（当前关闭）。
+        // 未登记的 uid 收到的撤回请求会被忽略。
+        if meta.is_image() || FILE_RECALL_ENABLED {
+            self.inbound_uids.insert(uid.clone());
+        }
         let mime = meta.mime.clone();
+        let name = meta.name.clone();
         let size = meta.size;
         let chunks = meta.chunks;
-        let capacity = (meta.size as usize).min(1024 * 1024);
+        let sink = if meta.is_image() {
+            let capacity = (meta.size as usize).min(1024 * 1024);
+            InboundSink::Memory(Vec::with_capacity(capacity))
+        } else {
+            let next = self.inbound_file_bytes.saturating_add(meta.size);
+            if next > attachment::MAX_SESSION_FILE_BYTES {
+                let _ = self
+                    .send_abort(&uid, AttachmentAbortReason::StorageUnavailable)
+                    .await;
+                self.emit_attachment_failed(&uid, AttachmentAbortReason::StorageUnavailable);
+                return Ok(());
+            }
+            self.inbound_file_bytes = next;
+            match self.open_temp_file(&uid).await {
+                Ok((file, path)) => InboundSink::File(Box::new(InboundFile {
+                    file,
+                    hasher: Sha256::new(),
+                    path,
+                })),
+                Err(_) => {
+                    // 临时目录不可写：不中断会话，只拒绝这一个文件
+                    let _ = self
+                        .send_abort(&uid, AttachmentAbortReason::StorageUnavailable)
+                        .await;
+                    self.emit_attachment_failed(
+                        &uid,
+                        AttachmentAbortReason::StorageUnavailable,
+                    );
+                    return Ok(());
+                }
+            }
+        };
         self.inbound_attachments.insert(
             uid.clone(),
             InboundAttachment {
                 meta,
-                buffer: Vec::with_capacity(capacity),
+                sink,
                 next_chunk: 0,
                 last_at: Instant::now(),
                 last_progress_chunk: 0,
@@ -1329,6 +1617,7 @@ impl Actor {
             chunks,
             direction: "inbound".into(),
             from: self.peer_name.clone().unwrap_or_else(|| "对方".into()),
+            name,
         });
         Ok(())
     }
@@ -1360,31 +1649,49 @@ impl Actor {
             if index != inbound.next_chunk || inbound.meta.validate_chunk(index, data_len).is_err()
             {
                 failure = Some(AttachmentAbortReason::Protocol);
-            } else if index == 0 {
+            } else if index == 0 && matches!(inbound.sink, InboundSink::Memory(_)) {
                 match attachment::sniff_image_mime(chunk.data) {
                     Some(mime) => inbound.meta.mime = mime.to_string(),
                     None => failure = Some(AttachmentAbortReason::UnsupportedType),
                 }
             }
             if failure.is_none() {
-                inbound.buffer.extend_from_slice(chunk.data);
-                inbound.next_chunk += 1;
-                inbound.last_at = Instant::now();
-                if inbound.next_chunk == inbound.meta.chunks {
-                    completed = true;
-                } else if inbound.next_chunk - inbound.last_progress_chunk >= 8 {
-                    inbound.last_progress_chunk = inbound.next_chunk;
-                    progress = Some((
-                        ((inbound.next_chunk as u64) * ATTACHMENT_CHUNK_SIZE as u64)
-                            .min(inbound.meta.size),
-                        inbound.meta.size,
-                    ));
+                let append = match &mut inbound.sink {
+                    InboundSink::Memory(buffer) => {
+                        buffer.extend_from_slice(chunk.data);
+                        Ok(())
+                    }
+                    InboundSink::File(state) => {
+                        match state.file.write_all(chunk.data).await {
+                            Ok(()) => {
+                                state.hasher.update(chunk.data);
+                                Ok(())
+                            }
+                            Err(_) => Err(()),
+                        }
+                    }
+                };
+                if append.is_err() {
+                    failure = Some(AttachmentAbortReason::Protocol);
+                } else {
+                    inbound.next_chunk += 1;
+                    inbound.last_at = Instant::now();
+                    if inbound.next_chunk == inbound.meta.chunks {
+                        completed = true;
+                    } else if inbound.next_chunk - inbound.last_progress_chunk >= 8 {
+                        inbound.last_progress_chunk = inbound.next_chunk;
+                        progress = Some((
+                            ((inbound.next_chunk as u64) * ATTACHMENT_CHUNK_SIZE as u64)
+                                .min(inbound.meta.size),
+                            inbound.meta.size,
+                        ));
+                    }
                 }
             }
         }
 
         if let Some(reason) = failure {
-            self.inbound_attachments.remove(&uid);
+            self.take_inbound(&uid);
             let _ = self.send_abort(&uid, reason).await;
             self.emit_attachment_failed(&uid, reason);
             return Ok(());
@@ -1397,10 +1704,26 @@ impl Actor {
             });
         }
         if completed {
+            // 接收完成：直接移出表，临时文件保留给用户保存（校验失败时下面另行删除）
             let inbound = self.inbound_attachments.remove(&uid).expect("checked");
-            let valid = inbound.buffer.len() as u64 == inbound.meta.size
-                && attachment::sha256_hex(&inbound.buffer) == inbound.meta.sha256;
+            let (valid, path, bytes) = match inbound.sink {
+                InboundSink::Memory(buffer) => {
+                    let valid = buffer.len() as u64 == inbound.meta.size
+                        && attachment::sha256_hex(&buffer) == inbound.meta.sha256;
+                    (valid, None, buffer)
+                }
+                InboundSink::File(mut state) => {
+                    let flushed = state.file.flush().await.is_ok();
+                    let valid = flushed
+                        && attachment::hex_digest(state.hasher.finalize().into())
+                            == inbound.meta.sha256;
+                    (valid, Some(state.path), Vec::new())
+                }
+            };
             if !valid {
+                if let Some(path) = &path {
+                    let _ = tokio::fs::remove_file(path).await;
+                }
                 let _ = self
                     .send_abort(&uid, AttachmentAbortReason::HashMismatch)
                     .await;
@@ -1412,7 +1735,9 @@ impl Actor {
                     size: inbound.meta.size,
                     width: inbound.meta.width,
                     height: inbound.meta.height,
-                    bytes: inbound.buffer,
+                    bytes,
+                    name: inbound.meta.name,
+                    path,
                 });
             }
         }
@@ -1431,7 +1756,7 @@ impl Actor {
         {
             self.outbound_attachment = None;
             self.emit_attachment_failed(&abort.uid, abort.reason);
-        } else if self.inbound_attachments.remove(&abort.uid).is_some() {
+        } else if self.take_inbound(&abort.uid).is_some() {
             self.emit_attachment_failed(&abort.uid, abort.reason);
         }
         Ok(())
@@ -1459,9 +1784,20 @@ impl Actor {
     }
 
     fn meta_error_reason(meta: &AttachmentMeta) -> AttachmentAbortReason {
-        if meta.size == 0 || meta.size > MAX_ATTACHMENT_SIZE as u64 {
+        let limit = if meta.is_image() {
+            MAX_ATTACHMENT_SIZE as u64
+        } else {
+            attachment::MAX_FILE_SIZE as u64
+        };
+        if meta.size == 0 || meta.size > limit {
             AttachmentAbortReason::TooLarge
-        } else if !attachment::is_allowed_image_mime(&meta.mime) {
+        } else if !meta.is_image()
+            && (!attachment::is_valid_file_mime(&meta.mime)
+                || !meta
+                    .name
+                    .as_deref()
+                    .is_some_and(attachment::is_valid_file_name))
+        {
             AttachmentAbortReason::UnsupportedType
         } else {
             AttachmentAbortReason::Protocol
@@ -1681,7 +2017,7 @@ impl Actor {
                 .map(|(uid, _)| uid.clone())
                 .collect();
             for uid in stalled {
-                self.inbound_attachments.remove(&uid);
+                self.take_inbound(&uid);
                 let _ = self.send_abort(&uid, AttachmentAbortReason::Timeout).await;
                 self.emit_attachment_failed(&uid, AttachmentAbortReason::Timeout);
             }
@@ -1761,6 +2097,7 @@ impl Actor {
         self.outbound_attachment = None;
         self.inbound_attachments.clear();
         self.inbound_uids.clear();
+        self.cleanup_temp_files().await;
         self.keys = None;
         self.previous_recv_keys = None;
         self.recv_counters.clear();
@@ -1971,43 +2308,119 @@ mod tests {
         Frame::new(FrameType::Profile, keys.epoch, payload).unwrap()
     }
 
-    #[tokio::test]
-    async fn recall_is_refused_until_peer_declares_support() {
-        let mut actor = test_actor();
+    /// 发送撤回命令并返回结果
+    async fn send_recall(actor: &mut Actor, uid: &str, force: bool) -> Result<()> {
         let (response, result) = oneshot::channel();
         actor
             .handle_command(Some(Command::SendRecall {
-                uid: "uid-1".into(),
+                uid: uid.into(),
+                force,
                 response,
             }))
             .await
             .unwrap();
-        assert!(matches!(result.await.unwrap(), Err(Error::Unsupported(_))));
-        assert!(!read_snapshot(&actor.snapshot).peer_supports_recall);
+        result.await.unwrap()
+    }
 
-        let legacy = serde_json::to_vec(&ProfileMessage {
-            name: "旧版对方".into(),
-            features: Vec::new(),
-        })
-        .unwrap();
-        actor
-            .handle_frame(sealed_profile(&actor, 1, &legacy))
+    fn recall_flags(actor: &Actor) -> (bool, bool) {
+        let snapshot = read_snapshot(&actor.snapshot);
+        (snapshot.peer_supports_recall, snapshot.peer_recall_unknown)
+    }
+
+    /// 为 actor 接上一条本地 TCP 连接的写半边，使测试中的发送可以成功；
+    /// 返回值需在测试期间保持存活
+    async fn attach_writer(actor: &mut Actor) -> (TcpStream, OwnedReadHalf) {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap())
             .await
             .unwrap();
-        assert_eq!(actor.peer_name.as_deref(), Some("旧版对方"));
-        assert!(!read_snapshot(&actor.snapshot).peer_supports_recall);
+        let (server, _) = listener.accept().await.unwrap();
+        let (read, write) = client.into_split();
+        actor.writer = Some(write);
+        (server, read)
+    }
+
+    #[tokio::test]
+    async fn recall_is_refused_until_peer_support_is_known() {
+        let mut actor = test_actor();
+        let _keep = attach_writer(&mut actor).await;
+        // 尚未收到 Profile：普通发送被拒绝
+        assert!(matches!(
+            send_recall(&mut actor, "uid-1", false).await,
+            Err(Error::Unsupported(_))
+        ));
+        assert_eq!(recall_flags(&actor), (false, false));
+
+        // 1.9.0：支持撤回但既不声明能力也不上报版本，判定为未知
+        actor
+            .handle_frame(sealed_profile(&actor, 1, br#"{"name":"legacy-peer"}"#))
+            .await
+            .unwrap();
+        assert_eq!(actor.peer_name.as_deref(), Some("legacy-peer"));
+        assert_eq!(recall_flags(&actor), (false, true));
+        assert!(matches!(
+            send_recall(&mut actor, "uid-1", false).await,
+            Err(Error::Unsupported(_))
+        ));
+        // 用户确认后可以强制发送
+        send_recall(&mut actor, "uid-1", true).await.unwrap();
+
+        // 上报版本低于 1.9.0：明确不支持，强制发送也被拒绝
+        actor
+            .handle_frame(sealed_profile(&actor, 2, br#"{"name":"","appVersion":"1.8.0"}"#))
+            .await
+            .unwrap();
+        assert_eq!(recall_flags(&actor), (false, false));
+        assert!(matches!(
+            send_recall(&mut actor, "uid-1", true).await,
+            Err(Error::Unsupported(_))
+        ));
 
         // 空显示名的 Profile 只携带能力声明，不覆盖已有名称
         actor
             .handle_frame(sealed_profile(
                 &actor,
-                2,
+                3,
                 br#"{"name":"","features":["recall"]}"#,
             ))
             .await
             .unwrap();
-        assert_eq!(actor.peer_name.as_deref(), Some("旧版对方"));
-        assert!(read_snapshot(&actor.snapshot).peer_supports_recall);
+        assert_eq!(actor.peer_name.as_deref(), Some("legacy-peer"));
+        assert_eq!(recall_flags(&actor), (true, false));
+        send_recall(&mut actor, "uid-1", false).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn recall_is_allowed_when_peer_version_implies_support() {
+        let mut actor = test_actor();
+        let _keep = attach_writer(&mut actor).await;
+        actor
+            .handle_frame(sealed_profile(
+                &actor,
+                1,
+                br#"{"name":"peer","appVersion":"1.10.2"}"#,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(recall_flags(&actor), (true, false));
+        send_recall(&mut actor, "uid-1", false).await.unwrap();
+    }
+
+    #[test]
+    fn recall_support_resolves_features_and_versions() {
+        use crate::protocol::{recall_support as resolve, RecallSupport as S};
+        let none: Vec<String> = Vec::new();
+        assert_eq!(resolve(&none, None), S::Unknown);
+        assert_eq!(resolve(&none, Some("garbage")), S::Unknown);
+        assert_eq!(resolve(&none, Some("1.8.0")), S::Unsupported);
+        assert_eq!(resolve(&none, Some("1.9.0")), S::Supported);
+        assert_eq!(resolve(&none, Some("1.9.0-beta")), S::Supported);
+        assert_eq!(resolve(&none, Some("2.0")), S::Unknown);
+        assert_eq!(resolve(&none, Some("2.0.0")), S::Supported);
+        let declared = vec!["recall".to_string()];
+        assert_eq!(resolve(&declared, Some("1.8.0")), S::Supported);
+        assert!(crate::protocol::version_at_least("1.10.0", (1, 9, 0)));
+        assert!(!crate::protocol::version_at_least("1.9.9", (1, 10, 0)));
     }
 
     #[test]

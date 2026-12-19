@@ -40,14 +40,30 @@ export const sendImage = (
   });
 export const cancelImage = (sessionId: number, uid: string) =>
   invoke<void>('cancel_image', { sessionId, uid });
+export interface PickedFile {
+  path: string;
+  name: string;
+  size: number;
+}
+/** 系统对话框选择文件；取消时返回 null */
+export const pickFile = () => invoke<PickedFile | null>('pick_file');
+/** 读取所选图片的内容（不超过单条附件上限的 PNG/JPEG/GIF/WebP） */
+export const readImageFile = (path: string) => invoke<ArrayBuffer>('read_image_file', { path });
+/** 内容由 Rust 侧按分片读盘发送，前端只传路径 */
+export const sendFile = (sessionId: number, uid: string, mime: string, name: string, path: string) =>
+  invoke<void>('send_file', { sessionId, uid, mime, name, path });
+/** 保存已接收的文件；取消保存时返回 null，成功返回保存路径 */
+export const saveFile = (sessionId: number, attachmentId: string, fileName: string) =>
+  invoke<string | null>('save_file', { sessionId, attachmentId, fileName });
 export const getAttachment = (sessionId: number, attachmentId: string) =>
   invoke<ArrayBuffer>('get_attachment', { sessionId, attachmentId });
 export const openImagePreview = (bytes: Uint8Array, uid?: string) =>
   invoke<void>('open_image_preview', bytes, uid ? { headers: { 'x-uid': uid } } : undefined);
 export const sendReaction = (sessionId: number, uid: string, reaction: string) =>
   invoke<void>('send_reaction', { sessionId, uid, reaction });
-export const recallMessage = (sessionId: number, uid: string) =>
-  invoke<void>('recall_message', { sessionId, uid });
+/** `force`：对端能力未知时由用户确认后强制发送 */
+export const recallMessage = (sessionId: number, uid: string, force = false) =>
+  invoke<void>('recall_message', { sessionId, uid, force });
 export const rekeyNow = (sessionId: number) =>
   invoke<void>('rekey_now', { sessionId });
 export const sendOver = (sessionId: number, kind: OverKind) =>

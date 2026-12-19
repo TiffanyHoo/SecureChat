@@ -117,35 +117,6 @@ pub fn notify_incoming(app: &AppHandle, sender: &str) {
     play_message_sound();
 }
 
-/// 连接状态变化的系统通知：前台聚焦时不弹，点击唤起主窗口由 setup 的 on_action 统一处理
-pub fn notify_connection(app: &AppHandle, body: &str) {
-    use securechat_core::diag::{self, DiagLevel};
-
-    let Some(window) = app.get_webview_window("main") else {
-        diag::emit(DiagLevel::Info, "notify_skipped", "main window missing");
-        return;
-    };
-    let focused = window.is_focused().unwrap_or(true);
-    if focused {
-        diag::emit(DiagLevel::Info, "notify_skipped", "window focused");
-        return;
-    }
-    let _ = window.request_user_attention(Some(UserAttentionType::Informational));
-    let result = app
-        .notification()
-        .builder()
-        .title(BASE_TITLE)
-        .body(body)
-        .show();
-    if let Err(error) = result {
-        diag::emit(
-            DiagLevel::Warn,
-            "notify_failed",
-            format!("connection notify: {error}"),
-        );
-    }
-}
-
 fn reset_notifications(app: &AppHandle) {
     UNREAD.store(0, Ordering::Relaxed);
     if let Some(window) = app.get_webview_window("main") {

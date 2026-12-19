@@ -1,7 +1,9 @@
 use securechat_core::attachment::{
     encode_attachment_chunk, expected_chunk_len, expected_chunks, parse_attachment_chunk,
-    sha256_hex, sniff_image_mime, validate_attachment_uid, AttachmentAbort, AttachmentAbortReason,
+    sha256_hex, sniff_image_mime, sanitize_file_name, mime_for_file_name, is_valid_file_mime,
+    validate_attachment_uid, AttachmentAbort, AttachmentAbortReason,
     AttachmentMeta, ATTACHMENT_CHUNK_SIZE, MAX_ATTACHMENT_CHUNKS, MAX_ATTACHMENT_SIZE,
+    MAX_FILE_CHUNKS, MAX_FILE_SIZE,
 };
 
 fn meta(size: u64) -> AttachmentMeta {
@@ -13,6 +15,15 @@ fn meta(size: u64) -> AttachmentMeta {
         sha256: "a".repeat(64),
         width: 10,
         height: 10,
+        name: None,
+    }
+}
+
+fn file_meta(name: &str) -> AttachmentMeta {
+    AttachmentMeta {
+        mime: "application/pdf".into(),
+        name: Some(name.to_string()),
+        ..meta(1024)
     }
 }
 
@@ -20,12 +31,19 @@ fn meta(size: u64) -> AttachmentMeta {
 fn attachment_size_and_chunk_boundaries_are_exact() {
     assert_eq!(MAX_ATTACHMENT_SIZE, 20 * 1024 * 1024);
     assert_eq!(MAX_ATTACHMENT_CHUNKS, 320);
+    assert_eq!(MAX_FILE_SIZE, 200 * 1024 * 1024);
+    assert_eq!(MAX_FILE_CHUNKS, 3200);
     assert_eq!(expected_chunks(1), Some(1));
     assert_eq!(expected_chunks(ATTACHMENT_CHUNK_SIZE as u64), Some(1));
     assert_eq!(expected_chunks(ATTACHMENT_CHUNK_SIZE as u64 + 1), Some(2));
     assert_eq!(expected_chunks(MAX_ATTACHMENT_SIZE as u64), Some(320));
     assert_eq!(expected_chunks(0), None);
-    assert_eq!(expected_chunks(MAX_ATTACHMENT_SIZE as u64 + 1), None);
+    assert_eq!(
+        expected_chunks(MAX_ATTACHMENT_SIZE as u64 + 1),
+        Some(MAX_ATTACHMENT_CHUNKS + 1)
+    );
+    assert_eq!(expected_chunks(MAX_FILE_SIZE as u64), Some(MAX_FILE_CHUNKS));
+    assert_eq!(expected_chunks(MAX_FILE_SIZE as u64 + 1), None);
     assert_eq!(
         expected_chunk_len(MAX_ATTACHMENT_SIZE as u64, 319),
         Some(ATTACHMENT_CHUNK_SIZE)
@@ -69,6 +87,61 @@ fn attachment_meta_validates_fields_and_serializes_camel_case() {
     let mut bad_uid = value;
     bad_uid.uid = "bad uid".into();
     assert!(bad_uid.validate().is_err());
+}
+
+#[test]
+fn file_meta_requires_valid_name_and_mime_within_file_limit() {
+    file_meta("报告 v2.pdf").validate().unwrap();
+
+    let mut missing_name = file_meta("a.txt");
+    missing_name.name = None;
+    assert!(missing_name.validate().is_err());
+
+    let unsanitized = file_meta("../etc/passwd");
+    assert!(unsanitized.validate().is_err());
+
+    let mut bad_mime = file_meta("a.txt");
+    bad_mime.mime = "text/plain; charset=utf-8".into();
+    assert!(bad_mime.validate().is_err());
+
+    let mut at_limit = file_meta("big.bin");
+    at_limit.mime = "application/octet-stream".into();
+    at_limit.size = MAX_FILE_SIZE as u64;
+    at_limit.chunks = expected_chunks(at_limit.size).unwrap();
+    at_limit.validate().unwrap();
+
+    at_limit.size += 1;
+    at_limit.chunks = expected_chunks(at_limit.size).unwrap_or(0);
+    assert!(at_limit.validate().is_err());
+
+    // 图片超过 20 MiB 仍然被拒绝，即使未超过文件上限
+    let mut big_image = meta(MAX_ATTACHMENT_SIZE as u64 + 1);
+    big_image.chunks = expected_chunks(big_image.size).unwrap();
+    assert!(big_image.validate().is_err());
+
+    // 旧版发来的图片元数据没有 name 字段，应能正常解析
+    let legacy = serde_json::to_value(meta(10)).unwrap();
+    assert!(legacy.get("name").is_none());
+    let parsed: AttachmentMeta = serde_json::from_value(legacy).unwrap();
+    assert_eq!(parsed.name, None);
+}
+
+#[test]
+fn file_names_are_sanitized_for_display_and_mime_is_inferred() {
+    assert_eq!(sanitize_file_name("  report/2026:.pdf  "), "report2026.pdf");
+    assert_eq!(sanitize_file_name("a/b\\c.txt"), "abc.txt");
+    assert_eq!(sanitize_file_name("a\u{7f}b.txt"), "ab.txt");
+    assert_eq!(sanitize_file_name("..."), "");
+    assert_eq!(sanitize_file_name("报告.pdf"), "报告.pdf");
+    assert_eq!(
+        sanitize_file_name(&"长".repeat(300)),
+        "长".repeat(85)
+    );
+    assert_eq!(mime_for_file_name("a.PDF"), "application/pdf");
+    assert_eq!(mime_for_file_name("archive.tar.gz"), "application/octet-stream");
+    assert!(is_valid_file_mime("application/vnd.ms-excel"));
+    assert!(!is_valid_file_mime("application"));
+    assert!(!is_valid_file_mime("application/octet-stream; x"));
 }
 
 #[test]

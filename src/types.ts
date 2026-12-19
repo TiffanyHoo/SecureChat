@@ -50,6 +50,8 @@ export interface AttachmentStartedPayload {
   chunks: number;
   direction: 'inbound' | 'outbound';
   from: string;
+  /** 通用文件名；图片为空 */
+  name?: string | null;
 }
 
 export interface AttachmentProgressPayload {
@@ -64,6 +66,9 @@ export interface AttachmentReadyPayload {
   size: number;
   width: number;
   height: number;
+  name?: string | null;
+  /** 为 true 表示通用文件：内容在本地临时文件中，需要用户点击保存 */
+  file?: boolean;
 }
 
 export interface AttachmentFailedPayload {
@@ -84,6 +89,7 @@ export interface SessionSnapshot {
   status: string;
   peerName: string;
   peerSupportsRecall: boolean;
+  peerRecallUnknown: boolean;
   epoch: number;
   fingerprint: string;
   nextRotationUnixMs: number | null;
@@ -98,7 +104,7 @@ export type SessionEvent = EventEnvelope &
   (
     | { kind: 'state'; payload: StatePayload }
     | { kind: 'message'; payload: MessagePayload }
-    | { kind: 'peer-name'; payload: { name: string; supportsRecall: boolean } }
+    | { kind: 'peer-name'; payload: { name: string; supportsRecall: boolean; recallUnknown?: boolean; supportsFile?: boolean } }
     | { kind: 'key-rotated'; payload: KeyPayload }
     | { kind: 'over'; payload: { kind: OverKind } }
     | { kind: 'reaction'; payload: { uid: string; reaction: string } }

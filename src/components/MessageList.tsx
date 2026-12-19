@@ -11,8 +11,15 @@ import {
 import { writeText } from '@tauri-apps/plugin-clipboard-manager';
 import { buttonOver, buttonSecondary } from '../ui/ui';
 import { emojiMaxScale, chipExit, emojiPulse, springEnter, springPop } from '../ui/motion';
-import { quoteSummary, type ChatMessage, type ReactionKey } from '../store';
+import {
+  FILE_RECALL_ENABLED,
+  isFileAttachment,
+  quoteSummary,
+  type ChatMessage,
+  type ReactionKey,
+} from '../store';
 import { CipherText, type CipherTextHandle } from './CipherText';
+import { FileMessage } from './FileMessage';
 import { ImageMessage } from './ImageMessage';
 
 interface MessageListProps {
@@ -22,9 +29,15 @@ interface MessageListProps {
   onCancelImage?: (uid: string) => void;
   onReply?: (uid: string) => void;
   onRecall?: (uid: string) => void;
-  /** 对端版本是否支持撤回；不支持时撤回入口置灰 */
+  /** 对端是否可撤回（已确认支持，或能力未知需确认后强制发送）；否则撤回入口置灰 */
   canRecall?: boolean;
+  /** 等待用户确认是否强制撤回的消息；非空时显示撤回确认条 */
+  recallConfirmUid?: string | null;
+  onRecallConfirm?: () => void;
+  onRecallCancel?: () => void;
   onOpenImage?: (url: string, uid?: string) => void;
+  /** 保存接收到的通用文件（issue #24） */
+  onSaveFile?: (uid: string, name: string) => void;
 }
 
 const REACTION_EMOJI: Record<ReactionKey, string> = {
@@ -251,7 +264,11 @@ export function MessageList({
   onReply,
   onRecall,
   canRecall = true,
+  recallConfirmUid,
+  onRecallConfirm,
+  onRecallCancel,
   onOpenImage,
+  onSaveFile,
 }: MessageListProps) {
   const listRef = useRef<HTMLOListElement>(null);
   const bubbleRefs = useRef(new Map<string, HTMLDivElement>());
@@ -404,7 +421,14 @@ export function MessageList({
         const mine = message.kind === 'mine';
         const transferringAttachment =
           message.attachment?.status === 'sending' || message.attachment?.status === 'receiving';
-        const recallUid = mine && message.uid && !transferringAttachment ? message.uid : undefined;
+        // 文件消息的撤回入口由 FILE_RECALL_ENABLED 控制（撤回链路本身对文件可用）
+        const recallUid =
+          mine &&
+          message.uid &&
+          !transferringAttachment &&
+          (FILE_RECALL_ENABLED || !isFileAttachment(message.attachment ?? {}))
+            ? message.uid
+            : undefined;
         const isGroupStart = !isSameGroup(messages[index - 1], message);
         const sentAt = message.sentAtUnixMs ?? Date.now();
         const formattedTime = timeFormatter.format(sentAt);
@@ -476,13 +500,22 @@ export function MessageList({
                   {message.replyTo && (
                     <QuoteBlock target={quoted} mine={mine} onJump={jumpToMessage} />
                   )}
-                  <ImageMessage
-                    message={message}
-                    mine={mine}
-                    onOpen={(url) => onOpenImage?.(url, message.uid)}
-                    onCancel={onCancelImage ?? (() => {})}
-                    onLoad={followBottom}
-                  />
+                  {isFileAttachment(message.attachment) ? (
+                    <FileMessage
+                      message={message}
+                      mine={mine}
+                      onSave={onSaveFile ?? (() => {})}
+                      onCancel={onCancelImage ?? (() => {})}
+                    />
+                  ) : (
+                    <ImageMessage
+                      message={message}
+                      mine={mine}
+                      onOpen={(url) => onOpenImage?.(url, message.uid)}
+                      onCancel={onCancelImage ?? (() => {})}
+                      onLoad={followBottom}
+                    />
+                  )}
                 </div>
               ) : (
                 <>
@@ -646,6 +679,33 @@ export function MessageList({
                   onClick={() => onRespondOver(false)}
                 >
                   不 OVER，继续聊
+                </button>
+              </div>
+            </div>
+          </motion.section>
+        )}
+        {onRecallConfirm && recallConfirmUid && (
+          <motion.section
+            aria-label="撤回确认"
+            aria-live="polite"
+            initial={{ opacity: 0, y: 18 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={springEnter}
+            className="z-30 shrink-0 border-t border-line bg-surface px-3 py-3 shadow-[0_-8px_24px_rgba(15,23,42,0.12)]"
+          >
+            <div className="mx-auto flex w-full max-w-2xl flex-wrap items-center justify-center gap-x-4 gap-y-2.5">
+              <div className="text-center">
+                <strong className="block text-sm font-semibold text-ink">确认撤回这条消息？</strong>
+                <span className="text-xs text-ink-muted">
+                  对方版本未声明是否支持撤回：若为 1.9.0 可正常撤回；若为 1.8.0 及更早版本，撤回会导致会话断开
+                </span>
+              </div>
+              <div className="flex justify-center gap-2.5">
+                <button type="button" className={buttonOver} onClick={onRecallConfirm}>
+                  仍然撤回
+                </button>
+                <button type="button" className={buttonSecondary} onClick={onRecallCancel}>
+                  取消
                 </button>
               </div>
             </div>

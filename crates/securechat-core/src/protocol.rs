@@ -185,8 +185,63 @@ pub struct RecallMessage {
     pub uid: String,
 }
 
-/// Profile 中声明的能力名；对端未声明时视为不支持对应能力。
+/// Profile 中声明的能力名；对端未声明时由 `recall_support` 结合版本判断。
 pub const FEATURE_RECALL: &str = "recall";
+/// 通用文件传输能力（issue #24）
+pub const FEATURE_FILE: &str = "file";
+
+/// 通用文件是否允许撤回。协议与界面均保留完整的文件撤回链路，
+/// 需与前端 `FILE_RECALL_ENABLED` 保持一致；能收发文件的对端必然声明了
+/// `file` 与 `recall` 能力，因此文件撤回不会发往不支持撤回的旧版。
+pub const FILE_RECALL_ENABLED: bool = true;
+
+/// 从该版本起支持撤回。1.9.0 已实现撤回但不会声明能力，
+/// 因此未声明能力的对端需结合版本判断，见 `recall_support`。
+pub const RECALL_MIN_VERSION: (u64, u64, u64) = (1, 9, 0);
+
+/// 撤回能力判定结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecallSupport {
+    /// 对端声明了能力，或版本可确认支持
+    Supported,
+    /// 对端未声明能力且未上报版本：可能是 1.9.0，也可能是 1.8.0 及更早的不支持版本
+    Unknown,
+    /// 对端上报的版本低于 1.9.0，发送撤回帧会导致其会话异常断开
+    Unsupported,
+}
+
+/// `value` 形如 "1.9.1"；任一段无法解析时返回 `None`。
+fn parse_version(value: &str) -> Option<(u64, u64, u64)> {
+    let mut parts = value.split('.');
+    let mut out = [0u64; 3];
+    for slot in &mut out {
+        let part = parts.next()?;
+        let digits: String = part.chars().take_while(char::is_ascii_digit).collect();
+        *slot = digits.parse().ok()?;
+    }
+    Some((out[0], out[1], out[2]))
+}
+
+pub fn version_at_least(value: &str, min: (u64, u64, u64)) -> bool {
+    parse_version(value).is_some_and(|v| v >= min)
+}
+
+/// 对端撤回能力判定：已声明能力或版本不低于 1.9.0 为支持；
+/// 版本低于 1.9.0 为不支持；未声明且无版本信息为未知。
+pub fn recall_support(features: &[String], app_version: Option<&str>) -> RecallSupport {
+    if features.iter().any(|f| f == FEATURE_RECALL) {
+        return RecallSupport::Supported;
+    }
+    // 1.9.1 之前的版本不上报版本号，无法区分 1.9.0 与更早版本；版本号无法解析时同样按未知处理
+    let Some(version) = app_version.filter(|v| parse_version(v).is_some()) else {
+        return RecallSupport::Unknown;
+    };
+    if version_at_least(version, RECALL_MIN_VERSION) {
+        RecallSupport::Supported
+    } else {
+        RecallSupport::Unsupported
+    }
+}
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -195,6 +250,9 @@ pub struct ProfileMessage {
     /// 本端支持的能力，如 [`FEATURE_RECALL`]；旧版会忽略该字段
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub features: Vec<String>,
+    /// 本端应用版本，用于推断未声明的能力；1.9.1 及之前的版本不会发送该字段
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_version: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

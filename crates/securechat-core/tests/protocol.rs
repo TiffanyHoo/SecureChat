@@ -101,6 +101,7 @@ fn json_payloads_match_dotnet_camel_case() {
         serde_json::to_string(&ProfileMessage {
             name: "Alice".into(),
             features: Vec::new(),
+            app_version: None,
         })
         .unwrap(),
         r#"{"name":"Alice"}"#
@@ -108,14 +109,20 @@ fn json_payloads_match_dotnet_camel_case() {
     // 旧版发来的 Profile 没有 features 字段，解析后视为不支持任何能力
     let legacy = serde_json::from_slice::<ProfileMessage>(br#"{"name":"Alice"}"#).unwrap();
     assert!(legacy.features.is_empty());
+    assert!(legacy.app_version.is_none());
     assert_eq!(
         serde_json::to_string(&ProfileMessage {
             name: "Alice".into(),
             features: vec![securechat_core::protocol::FEATURE_RECALL.into()],
+            app_version: Some("1.9.2".into()),
         })
         .unwrap(),
-        r#"{"name":"Alice","features":["recall"]}"#
+        r#"{"name":"Alice","features":["recall"],"appVersion":"1.9.2"}"#
     );
+    // 1.9.1 发来的 Profile 没有 appVersion 字段
+    let peer = serde_json::from_slice::<ProfileMessage>(br#"{"name":"Alice","features":["recall"]}"#)
+        .unwrap();
+    assert!(peer.app_version.is_none());
     assert_eq!(
         serde_json::to_string(&OverMessage {
             kind: "request".into()

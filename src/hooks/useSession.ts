@@ -21,6 +21,41 @@ const errorMessage = (error: unknown) => (error instanceof Error ? error.message
 const wait = (milliseconds: number) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
+const MAX_FILE_BYTES = 200 * 1024 * 1024;
+/** 按图片通道发送的扩展名 */
+const IMAGE_EXTENSION = /\.(png|jpe?g|gif|webp)$/i;
+
+/** 与 Rust 侧 `mime_for_file_name` 对应；仅用于展示，未知类型回退为二进制流 */
+const mimeForFileName = (name: string) => {
+  const extension = name.split('.').pop()?.toLowerCase() ?? '';
+  switch (extension) {
+    case 'txt':
+    case 'log':
+    case 'md':
+      return 'text/plain';
+    case 'pdf':
+      return 'application/pdf';
+    case 'zip':
+      return 'application/zip';
+    case 'png':
+      return 'image/png';
+    case 'jpg':
+    case 'jpeg':
+      return 'image/jpeg';
+    case 'gif':
+      return 'image/gif';
+    case 'webp':
+      return 'image/webp';
+    case 'json':
+      return 'application/json';
+    case 'mp3':
+      return 'audio/mpeg';
+    case 'mp4':
+      return 'video/mp4';
+    default:
+      return 'application/octet-stream';
+  }
+};
 
 const revokeAttachmentUrls = (messages: ChatMessage[]) => {
   for (const message of messages) {
@@ -117,7 +152,7 @@ export function useSession() {
         revokeAttachmentUrls(current.messages);
       }
 
-      if (event.kind === 'attachment-ready') {
+      if (event.kind === 'attachment-ready' && !event.payload.file) {
         void hydrateAttachment(event.sessionId, event.payload);
       } else if (event.kind === 'over' && event.payload.kind === 'accept') {
         void finishOver('对方接受了 OVER');
@@ -281,6 +316,106 @@ export function useSession() {
     [dispatch],
   );
 
+  // 通用文件（issue #24）：内容不经过前端，Rust 侧按分片读盘发送
+  const sendFile = useCallback(
+    async (sender: string, picked: NonNullable<Awaited<ReturnType<typeof api.pickFile>>>) => {
+      const current = stateRef.current;
+      if (current.sessionId === null || !isConnected(current)) return false;
+      if (!current.peerSupportsFile) {
+        dispatch({
+          type: 'command-error',
+          message: '对方版本不支持文件传输，请让对方升级到最新版本。',
+        });
+        return false;
+      }
+      if (picked.size > MAX_FILE_BYTES) {
+        dispatch({ type: 'command-error', message: '单个文件不能超过 200 MB。' });
+        return false;
+      }
+      const uid = newMessageUid();
+      dispatch({
+        type: 'local-file',
+        sender,
+        uid,
+        mime: mimeForFileName(picked.name),
+        name: picked.name,
+        size: picked.size,
+      });
+      try {
+        await api.sendFile(
+          current.sessionId,
+          uid,
+          mimeForFileName(picked.name),
+          picked.name,
+          picked.path,
+        );
+        const message = stateRef.current.messages.find((entry) => entry.uid === uid);
+        if (message?.attachment?.status === 'cancelled') {
+          await api.cancelImage(current.sessionId, uid).catch(() => undefined);
+        }
+        return true;
+      } catch (error) {
+        dispatch({
+          type: 'attachment-failed',
+          uid,
+          reason: `文件发送失败：${errorMessage(error)}`,
+        });
+        return false;
+      }
+    },
+    [dispatch],
+  );
+
+  // 图片与文件共用同一个发送入口：常见图片格式且不超过单张上限时按图片发送（气泡内预览），
+  // 其余按通用文件发送
+  const sendAttachment = useCallback(
+    async (sender: string) => {
+      const current = stateRef.current;
+      if (current.sessionId === null || !isConnected(current)) return false;
+      let picked: Awaited<ReturnType<typeof api.pickFile>>;
+      try {
+        picked = await api.pickFile();
+      } catch (error) {
+        dispatch({ type: 'command-error', message: `选择文件失败：${errorMessage(error)}` });
+        return false;
+      }
+      if (!picked) return false;
+      if (stateRef.current.sessionId !== current.sessionId) return false;
+      if (IMAGE_EXTENSION.test(picked.name) && picked.size <= MAX_IMAGE_BYTES) {
+        let buffer: ArrayBuffer;
+        try {
+          buffer = await api.readImageFile(picked.path);
+        } catch (error) {
+          dispatch({ type: 'command-error', message: `读取图片失败：${errorMessage(error)}` });
+          return false;
+        }
+        return sendImage(sender, new File([buffer], picked.name));
+      }
+      return sendFile(sender, picked);
+    },
+    [dispatch, sendImage, sendFile],
+  );
+
+  const saveFile = useCallback(
+    async (uid: string, fileName: string) => {
+      const current = stateRef.current;
+      if (current.sessionId === null) return;
+      dispatch({ type: 'file-save-started', uid });
+      try {
+        const saved = await api.saveFile(current.sessionId, uid, fileName);
+        if (saved) dispatch({ type: 'file-saved', uid, path: saved });
+        else dispatch({ type: 'file-save-cancelled', uid });
+      } catch (error) {
+        dispatch({
+          type: 'command-error',
+          message: `保存文件失败：${errorMessage(error)}`,
+        });
+        dispatch({ type: 'file-save-cancelled', uid });
+      }
+    },
+    [dispatch],
+  );
+
   // 独立预览窗口（issue #20）：主窗口把 Blob 读出为字节交给 Rust，预览窗口自行取字节
   const openImagePreview = useCallback(
     async (url: string, uid?: string) => {
@@ -326,20 +461,25 @@ export function useSession() {
   );
 
   const recallMessage = useCallback(
-    async (uid: string) => {
+    async (uid: string, force = false) => {
       const current = stateRef.current;
       if (current.sessionId === null || !isConnected(current)) return;
       const target = current.messages.find(
         (message) => message.uid === uid && message.kind === 'mine',
       );
       if (!target) return;
-      if (!current.peerSupportsRecall) {
+      // 对端能力未知：先交给用户确认，确认后以 force 重新调用
+      if (!current.peerSupportsRecall && !current.peerRecallUnknown) {
         dispatch({ type: 'command-error', message: '撤回失败：对方版本过低，不支持撤回' });
+        return;
+      }
+      if (!current.peerSupportsRecall && !force) {
+        dispatch({ type: 'recall-request', uid });
         return;
       }
       const sessionId = current.sessionId;
       try {
-        await api.recallMessage(sessionId, uid);
+        await api.recallMessage(sessionId, uid, force);
       } catch (error) {
         dispatch({ type: 'command-error', message: `撤回失败：${errorMessage(error)}` });
         return;
@@ -351,9 +491,16 @@ export function useSession() {
       if (!latest) return;
       if (latest.attachment?.url) URL.revokeObjectURL(latest.attachment.url);
       dispatch({ type: 'recall', uid });
+      // 强制发送已成功：对端能处理撤回帧，本次会话内不再重复确认
+      if (force) dispatch({ type: 'peer-recall-confirmed' });
     },
     [dispatch],
   );
+
+  /** 用户取消强制撤回 */
+  const cancelRecallConfirm = useCallback(() => {
+    dispatch({ type: 'recall-confirm-cancel' });
+  }, [dispatch]);
 
   const rekeyNow = useCallback(async () => {
     const current = stateRef.current;
@@ -420,10 +567,14 @@ export function useSession() {
     disconnect,
     sendMessage,
     sendImage,
+    sendFile,
+    sendAttachment,
+    saveFile,
     openImagePreview,
     cancelImage,
     sendReaction,
     recallMessage,
+    cancelRecallConfirm,
     rekeyNow,
     requestOver,
     cancelOver,

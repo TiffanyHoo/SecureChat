@@ -49,6 +49,7 @@ const emptySnapshot: SessionSnapshot = {
   status: '未连接',
   peerName: '',
   peerSupportsRecall: true,
+  peerRecallUnknown: false,
   epoch: 0,
   fingerprint: '',
   nextRotationUnixMs: null,
@@ -336,6 +337,34 @@ describe('App', () => {
     expect(screen.getByLabelText('原消息')).toBeInTheDocument();
   });
 
+  it('对端撤回能力未知时先确认，确认后强制撤回且本次会话不再询问', async () => {
+    const input = await enterEstablishedChat();
+    fireEvent.change(input, { target: { value: '待确认撤回' } });
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    expect(screen.getByLabelText('待确认撤回')).toBeInTheDocument();
+
+    act(() => {
+      mocks.eventHandler?.({
+        sessionId: 1,
+        seq: 2,
+        kind: 'peer-name',
+        payload: { name: '旧版', supportsRecall: false, recallUnknown: true },
+      });
+    });
+    fireEvent.click(screen.getByRole('button', { name: '撤回这条消息' }));
+    expect(mocks.recallMessage).not.toHaveBeenCalled();
+    expect(screen.getByLabelText('撤回确认')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '仍然撤回' }));
+    await waitFor(() =>
+      expect(mocks.recallMessage).toHaveBeenCalledWith(1, expect.any(String), true),
+    );
+    await waitFor(() =>
+      expect(screen.queryByLabelText('撤回确认')).not.toBeInTheDocument(),
+    );
+    expect(screen.getByText('你撤回了一条消息')).toBeInTheDocument();
+  });
+
   it('撤回自己发送的消息后原位显示系统提示，对方撤回事件同样生效', async () => {
     const input = await enterEstablishedChat();
     fireEvent.change(input, { target: { value: '要撤回的消息' } });
@@ -359,7 +388,7 @@ describe('App', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '撤回这条消息' }));
     await waitFor(() =>
-      expect(mocks.recallMessage).toHaveBeenCalledWith(1, expect.any(String)),
+      expect(mocks.recallMessage).toHaveBeenCalledWith(1, expect.any(String), false),
     );
     await waitFor(() => expect(screen.getByText('你撤回了一条消息')).toBeInTheDocument());
     expect(screen.queryByLabelText('要撤回的消息')).not.toBeInTheDocument();

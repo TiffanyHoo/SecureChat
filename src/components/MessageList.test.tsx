@@ -119,6 +119,32 @@ describe('MessageList 消息撤回', () => {
     expect(onRecall).toHaveBeenCalledWith('uid-mine');
   });
 
+  it('文件消息同样显示撤回入口', () => {
+    const file: ChatMessage = {
+      ...baseMessage,
+      id: 'mine-file',
+      kind: 'mine',
+      uid: 'uid-file',
+      attachment: {
+        id: 'uid-file',
+        mime: 'application/pdf',
+        name: '报告.pdf',
+        size: 10,
+        status: 'ready',
+        progress: 1,
+      },
+    };
+    render(
+      <MessageList
+        messages={[file]}
+        onRespondOver={() => {}}
+        onToggleReaction={() => {}}
+        onRecall={() => {}}
+      />,
+    );
+    expect(screen.getByRole('button', { name: '撤回这条消息' })).toBeInTheDocument();
+  });
+
   it('图片传输中的本人消息不显示撤回入口', () => {
     const mine: ChatMessage = {
       ...baseMessage,
@@ -163,6 +189,29 @@ describe('MessageList 消息撤回', () => {
     expect(button).toHaveAttribute('title', '对方版本过低，不支持撤回');
     fireEvent.click(button);
     expect(onRecall).not.toHaveBeenCalled();
+  });
+
+  it('对端能力未知时显示撤回确认条，可确认或取消', () => {
+    const onRecallConfirm = vi.fn();
+    const onRecallCancel = vi.fn();
+    const mine: ChatMessage = { ...baseMessage, id: 'mine-1', kind: 'mine', uid: 'uid-mine' };
+    render(
+      <MessageList
+        messages={[mine]}
+        onRespondOver={() => {}}
+        onToggleReaction={() => {}}
+        onRecall={() => {}}
+        canRecall
+        recallConfirmUid="uid-mine"
+        onRecallConfirm={onRecallConfirm}
+        onRecallCancel={onRecallCancel}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: '仍然撤回' }));
+    expect(onRecallConfirm).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    expect(onRecallCancel).toHaveBeenCalledTimes(1);
   });
 });
 

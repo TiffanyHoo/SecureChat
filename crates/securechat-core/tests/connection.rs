@@ -435,13 +435,13 @@ async fn recall_only_applies_to_messages_sent_by_peer() {
         .await
         .unwrap();
     assert_eq!(next_message(&mut pair.client_events).await.1, "监听方消息");
-    pair.client.recall_message("server-1").await.unwrap();
+    pair.client.recall_message("server-1", false).await.unwrap();
     // 合法撤回紧跟在非法撤回之后，收到的应是合法消息的 uid
-    pair.client.recall_message("msg-1").await.unwrap();
+    pair.client.recall_message("msg-1", false).await.unwrap();
     assert_eq!(next_recall(&mut pair.server_events).await, "msg-1");
 
     // 重复撤回不再触发事件，连接继续可用
-    pair.client.recall_message("msg-1").await.unwrap();
+    pair.client.recall_message("msg-1", false).await.unwrap();
     pair.client.send_message("msg-2", "后续消息").await.unwrap();
     assert_eq!(next_message(&mut pair.server_events).await.1, "后续消息");
     pair.client.disconnect().await.unwrap();
@@ -503,6 +503,117 @@ async fn attachment_mime_is_corrected_from_magic_bytes() {
 
     pair.client.disconnect().await.unwrap();
     pair.server.disconnect().await.unwrap();
+}
+
+/// 写一个唯一的源文件，返回 (路径, 内容)
+fn write_source_file(len: usize) -> (std::path::PathBuf, Vec<u8>) {
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let path = std::env::temp_dir().join(format!("securechat-source-{}-{unique}.bin", std::process::id()));
+    let bytes: Vec<u8> = (0..len).map(|index| (index % 251) as u8).collect();
+    std::fs::write(&path, &bytes).unwrap();
+    (path, bytes)
+}
+
+async fn wait_until(limit: Duration, mut condition: impl FnMut() -> bool) -> bool {
+    timeout(limit, async {
+        while !condition() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .is_ok()
+}
+
+#[tokio::test]
+async fn file_transfer_streams_from_disk_and_lands_in_temp_file() {
+    let mut pair = establish_pair().await;
+    let (source, bytes) = write_source_file(200_001);
+
+    pair.client
+        .send_file("file-1", "application/pdf", "报告 v2.pdf", &source)
+        .await
+        .unwrap();
+    let (uid, mime, name, path, received_bytes) = timeout(Duration::from_secs(10), async {
+        loop {
+            match pair.server_events.recv().await.expect("event channel") {
+                ConnectionEvent::AttachmentReceived {
+                    uid,
+                    mime,
+                    bytes,
+                    name,
+                    path,
+                    ..
+                } => break (uid, mime, name.unwrap(), path.unwrap(), bytes),
+                ConnectionEvent::AttachmentFailed { uid, reason } => {
+                    panic!("attachment {uid} failed: {reason}")
+                }
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("file timeout");
+    assert_eq!(uid, "file-1");
+    assert_eq!(mime, "application/pdf");
+    assert_eq!(name, "报告 v2.pdf");
+    assert!(received_bytes.is_empty());
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+
+    timeout(Duration::from_secs(5), async {
+        loop {
+            if let ConnectionEvent::AttachmentSent { uid } =
+                pair.client_events.recv().await.expect("event channel")
+            {
+                assert_eq!(uid, "file-1");
+                return;
+            }
+        }
+    })
+    .await
+    .expect("file sent event timeout");
+
+    // 文件同样可撤回：对端产生撤回事件，已落盘的临时文件保持可用（由会话结束清理）
+    pair.client.recall_message("file-1", true).await.unwrap();
+    assert_eq!(next_recall(&mut pair.server_events).await, "file-1");
+    assert!(path.exists());
+
+    pair.client.disconnect().await.unwrap();
+    pair.server.disconnect().await.unwrap();
+    // 会话结束后临时文件必须被清理
+    let cleaned = wait_until(Duration::from_secs(5), || !path.exists()).await;
+    std::fs::remove_file(&source).ok();
+    assert!(cleaned, "temp file should be removed after disconnect");
+}
+
+#[tokio::test]
+async fn file_send_rejects_unreadable_or_invalid_input() {
+    let pair = establish_pair().await;
+    let missing = std::env::temp_dir().join("securechat-missing-file.bin");
+    let error = pair
+        .client
+        .send_file("file-x", "application/pdf", "a.pdf", &missing)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, securechat_core::Error::InvalidInput(_)));
+
+    let (source, _) = write_source_file(1000);
+    let error = pair
+        .client
+        .send_file("file-y", "application/pdf", "   ", &source)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, securechat_core::Error::InvalidInput(_)));
+
+    pair.client
+        .send_file("file-a", "application/octet-stream", "a.bin", &source)
+        .await
+        .unwrap();
+    pair.client.disconnect().await.unwrap();
+    pair.server.disconnect().await.unwrap();
+    std::fs::remove_file(&source).ok();
 }
 
 #[tokio::test]

@@ -26,7 +26,6 @@ pub fn spawn(
     mut receiver: mpsc::UnboundedReceiver<ConnectionEvent>,
 ) {
     tauri::async_runtime::spawn(async move {
-        let mut session_over = false;
         while let Some(event) = receiver.recv().await {
             let seq = events.seq.fetch_add(1, Ordering::Relaxed) + 1;
             if let Some(status) = status_for(&event) {
@@ -41,17 +40,6 @@ pub fn spawn(
                 ConnectionEvent::AttachmentStarted {
                     direction, from, ..
                 } if direction == "inbound" => desktop::notify_incoming(&app, from),
-                ConnectionEvent::Established { .. } => {
-                    desktop::notify_connection(&app, "安全会话已建立");
-                }
-                ConnectionEvent::Over { .. } => session_over = true,
-                ConnectionEvent::Recall { uid } => crate::preview::close_if_uid(&app, uid),
-                ConnectionEvent::Disconnected { reason } if !session_over => {
-                    // OVER 流程已有独立处理，避免重复打扰；本地主动断开无需提醒
-                    if let Some(body) = disconnect_notify_body(reason) {
-                        desktop::notify_connection(&app, &body);
-                    }
-                }
                 _ => {}
             }
             let (kind, payload) = convert(event, &attachments);
@@ -70,19 +58,6 @@ pub fn spawn(
         }
         attachments.clear();
     });
-}
-
-/// 本地主动断开不提醒；其余区分对方断开与异常掉线，文案不含消息内容
-fn disconnect_notify_body(reason: &str) -> Option<String> {
-    match reason {
-        "本地主动断开"
-        | "OVER 结束"
-        | "应用退出"
-        | "local disconnect"
-        | "connection handle dropped" => None,
-        "peer ended the session" => Some("对方已断开安全会话".into()),
-        _ => Some(format!("连接异常断开：{reason}")),
-    }
 }
 
 fn status_for(event: &ConnectionEvent) -> Option<String> {
@@ -151,10 +126,16 @@ fn convert(event: ConnectionEvent, attachments: &AttachmentStore) -> (&'static s
         ),
         ConnectionEvent::PeerName {
             name,
-            supports_recall,
+            supports_file,
+            recall_unknown,
+            ..
         } => (
             "peer-name",
-            json!({ "name": name, "supportsRecall": supports_recall }),
+            json!({
+                "name": name,
+                "supportsFile": supports_file,
+                "recallUnknown": recall_unknown,
+            }),
         ),
         ConnectionEvent::KeyRotated {
             epoch,
@@ -172,10 +153,6 @@ fn convert(event: ConnectionEvent, attachments: &AttachmentStore) -> (&'static s
         ConnectionEvent::Reaction { uid, reaction } => {
             ("reaction", json!({ "uid": uid, "reaction": reaction }))
         }
-        ConnectionEvent::Recall { uid } => {
-            attachments.take(&uid);
-            ("recall", json!({ "uid": uid }))
-        }
         ConnectionEvent::AttachmentStarted {
             uid,
             mime,
@@ -183,6 +160,7 @@ fn convert(event: ConnectionEvent, attachments: &AttachmentStore) -> (&'static s
             chunks,
             direction,
             from,
+            name,
         } => (
             "attachment-started",
             json!({
@@ -192,6 +170,7 @@ fn convert(event: ConnectionEvent, attachments: &AttachmentStore) -> (&'static s
                 "chunks": chunks,
                 "direction": direction,
                 "from": from,
+                "name": name,
             }),
         ),
         ConnectionEvent::AttachmentProgress {
@@ -214,8 +193,11 @@ fn convert(event: ConnectionEvent, attachments: &AttachmentStore) -> (&'static s
             width,
             height,
             bytes,
+            name,
+            path,
         } => {
-            attachments.insert(uid.clone(), StoredAttachment { bytes });
+            let is_file = path.is_some();
+            attachments.insert(uid.clone(), StoredAttachment { bytes, path });
             (
                 "attachment-ready",
                 json!({
@@ -224,11 +206,17 @@ fn convert(event: ConnectionEvent, attachments: &AttachmentStore) -> (&'static s
                     "size": size,
                     "width": width,
                     "height": height,
+                    "name": name,
+                    "file": is_file,
                 }),
             )
         }
         ConnectionEvent::AttachmentFailed { uid, reason } => {
             ("attachment-failed", json!({ "uid": uid, "reason": reason }))
+        }
+        ConnectionEvent::Recall { uid } => {
+            attachments.take(&uid);
+            ("recall", json!({ "uid": uid }))
         }
         ConnectionEvent::Disconnected { reason } => ("disconnected", json!({ "reason": reason })),
     }
@@ -296,51 +284,6 @@ mod tests {
     }
 
     #[test]
-    fn recall_event_forwards_uid_and_releases_pending_attachment() {
-        let attachments = store();
-        attachments.insert(
-            "uid-img".into(),
-            StoredAttachment {
-                bytes: vec![1, 2, 3],
-            },
-        );
-        let (kind, payload) = convert(
-            ConnectionEvent::Recall {
-                uid: "uid-img".into(),
-            },
-            &attachments,
-        );
-        assert_eq!(kind, "recall");
-        assert_eq!(payload, json!({ "uid": "uid-img" }));
-        assert!(attachments.take("uid-img").is_none());
-    }
-
-    #[test]
-    fn local_disconnects_do_not_notify() {
-        for reason in [
-            "本地主动断开",
-            "OVER 结束",
-            "应用退出",
-            "local disconnect",
-            "connection handle dropped",
-        ] {
-            assert!(disconnect_notify_body(reason).is_none(), "{reason}");
-        }
-    }
-
-    #[test]
-    fn peer_and_error_disconnects_are_distinguished() {
-        assert_eq!(
-            disconnect_notify_body("peer ended the session").as_deref(),
-            Some("对方已断开安全会话")
-        );
-        assert_eq!(
-            disconnect_notify_body("operation timed out: connection dead timeout").as_deref(),
-            Some("连接异常断开：operation timed out: connection dead timeout")
-        );
-    }
-
-    #[test]
     fn over_event_preserves_v1_kind() {
         let (kind, payload) = convert(
             ConnectionEvent::Over {
@@ -363,15 +306,60 @@ mod tests {
                 width: 1,
                 height: 2,
                 bytes: vec![1, 2, 3],
+                name: None,
+                path: None,
             },
             &store,
         );
         assert_eq!(kind, "attachment-ready");
         assert_eq!(
             payload,
-            json!({"uid": "img-1", "mime": "image/png", "size": 3, "width": 1, "height": 2})
+            json!({
+                "uid": "img-1",
+                "mime": "image/png",
+                "size": 3,
+                "width": 1,
+                "height": 2,
+                "name": null,
+                "file": false,
+            })
         );
         assert_eq!(store.take("img-1").unwrap().bytes, vec![1, 2, 3]);
         assert!(store.take("img-1").is_none());
+    }
+
+    #[test]
+    fn received_file_keeps_its_temp_path_out_of_the_payload() {
+        let store = store();
+        let temp = std::env::temp_dir().join("securechat-bridge-test-file.part");
+        let (kind, payload) = convert(
+            ConnectionEvent::AttachmentReceived {
+                uid: "file-1".into(),
+                mime: "application/pdf".into(),
+                size: 3,
+                width: 0,
+                height: 0,
+                bytes: Vec::new(),
+                name: Some("a.pdf".into()),
+                path: Some(temp.clone()),
+            },
+            &store,
+        );
+        assert_eq!(kind, "attachment-ready");
+        assert_eq!(
+            payload,
+            json!({
+                "uid": "file-1",
+                "mime": "application/pdf",
+                "size": 3,
+                "width": 0,
+                "height": 0,
+                "name": "a.pdf",
+                "file": true,
+            })
+        );
+        // 路径只留在 Rust 侧，前端拿不到，也不需要
+        assert!(payload.get("path").is_none());
+        assert_eq!(store.path("file-1"), Some(temp));
     }
 }

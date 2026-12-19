@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   formatCountdown,
   initialSessionState,
+  isFileAttachment,
   quoteSummary,
   sessionReducer,
   type SessionState,
@@ -58,7 +59,14 @@ describe('sessionReducer', () => {
 
     const snapshot = sessionReducer(connected, {
       type: 'snapshot',
-      snapshot: { sessionId: 7, seq: 1, peerName: '', peerSupportsRecall: true, ...payload },
+      snapshot: {
+        sessionId: 7,
+        seq: 1,
+        peerName: '',
+        peerSupportsRecall: true,
+        peerRecallUnknown: false,
+        ...payload,
+      },
     });
     expect(snapshot.messages).toHaveLength(1);
     expect(snapshot.peerSupportsRecall).toBe(true);
@@ -333,6 +341,135 @@ describe('sessionReducer', () => {
       status: 'ready',
       url: 'blob:remote',
     });
+  });
+
+  it('发送文件：本地占位、完成、失败文案均按文件处理', () => {
+    const state: SessionState = { ...started(), connectionState: 'established' };
+    const local = sessionReducer(state, {
+      type: 'local-file',
+      sender: '我',
+      uid: 'file-1',
+      mime: 'application/pdf',
+      name: '报告 v2.pdf',
+      size: 5 * 1024 * 1024,
+    });
+    expect(local.messages.at(-1)?.attachment).toMatchObject({
+      name: '报告 v2.pdf',
+      status: 'sending',
+      progress: 0,
+    });
+    expect(isFileAttachment(local.messages.at(-1)!.attachment!)).toBe(true);
+    expect(quoteSummary(local.messages.at(-1)!)).toBe('[文件]');
+
+    const sent = sessionReducer(local, {
+      type: 'event',
+      event: event(1, 'attachment-sent', { uid: 'file-1' } as never),
+    });
+    expect(sent.messages.at(-1)?.attachment).toMatchObject({ status: 'ready' });
+    expect(isFileAttachment(local.messages.at(-1)!.attachment!)).toBe(true);
+
+    const failed = sessionReducer(local, {
+      type: 'attachment-failed',
+      uid: 'file-1',
+      reason: '文件发送失败：无法读取文件',
+    });
+    expect(failed.messages.at(-1)?.attachment).toMatchObject({
+      status: 'failed',
+      error: '文件发送失败：无法读取文件',
+    });
+  });
+
+  it('接收文件：ready 后无需拉取内容即可保存，并记录保存结果', () => {
+    const state: SessionState = { ...started(), connectionState: 'established' };
+    const startedEvent = sessionReducer(state, {
+      type: 'event',
+      event: event(1, 'attachment-started', {
+        uid: 'file-2',
+        mime: 'application/zip',
+        size: 1024,
+        chunks: 1,
+        direction: 'inbound',
+        from: '对方',
+        name: '资料.zip',
+      } as never),
+    });
+    expect(startedEvent.messages.at(-1)?.attachment).toMatchObject({
+      name: '资料.zip',
+      status: 'receiving',
+    });
+
+    const ready = sessionReducer(startedEvent, {
+      type: 'event',
+      event: event(2, 'attachment-ready', {
+        uid: 'file-2',
+        mime: 'application/zip',
+        size: 1024,
+        width: 0,
+        height: 0,
+        name: '资料.zip',
+        file: true,
+      } as never),
+    });
+    expect(ready.messages.at(-1)?.attachment).toMatchObject({ status: 'ready', progress: 1 });
+
+    const saving = sessionReducer(ready, { type: 'file-save-started', uid: 'file-2' });
+    expect(saving.messages.at(-1)?.attachment).toMatchObject({ saving: true });
+    const saved = sessionReducer(saving, {
+      type: 'file-saved',
+      uid: 'file-2',
+      path: 'D:\\Downloads\\资料.zip',
+    });
+    expect(saved.messages.at(-1)?.attachment).toMatchObject({
+      saving: false,
+      savedPath: 'D:\\Downloads\\资料.zip',
+    });
+
+    const cancelled = sessionReducer(saving, { type: 'file-save-cancelled', uid: 'file-2' });
+    expect(cancelled.messages.at(-1)?.attachment).toMatchObject({ saving: false });
+    expect(cancelled.messages.at(-1)?.attachment?.savedPath).toBeUndefined();
+  });
+
+  it('旧版对端未声明 file 能力时记录为不支持', () => {
+    const state: SessionState = { ...started(), connectionState: 'established' };
+    const named = sessionReducer(state, {
+      type: 'event',
+      event: event(1, 'peer-name', { name: '旧版', supportsRecall: false } as never),
+    });
+    expect(named.peerSupportsFile).toBe(false);
+    const modern = sessionReducer(state, {
+      type: 'event',
+      event: event(1, 'peer-name', {
+        name: '新版',
+        supportsRecall: true,
+        supportsFile: true,
+      } as never),
+    });
+    expect(modern.peerSupportsFile).toBe(true);
+  });
+
+  it('对端撤回能力未知时进入确认流程，确认后本会话内不再询问', () => {
+    const state: SessionState = { ...started(), connectionState: 'established' };
+    const unknown = sessionReducer(state, {
+      type: 'event',
+      event: event(1, 'peer-name', {
+        name: '旧版',
+        supportsRecall: false,
+        recallUnknown: true,
+      } as never),
+    });
+    expect(unknown.peerSupportsRecall).toBe(false);
+    expect(unknown.peerRecallUnknown).toBe(true);
+
+    const asked = sessionReducer(unknown, { type: 'recall-request', uid: 'msg-1' });
+    expect(asked.recallConfirmUid).toBe('msg-1');
+    expect(
+      sessionReducer(asked, { type: 'recall-confirm-cancel' }).recallConfirmUid,
+    ).toBeNull();
+
+    const confirmed = sessionReducer(asked, { type: 'peer-recall-confirmed' });
+    expect(confirmed.recallConfirmUid).toBeNull();
+    expect(confirmed.peerSupportsRecall).toBe(true);
+    expect(confirmed.peerRecallUnknown).toBe(false);
   });
 
   it('图片失败与取消状态可更新', () => {

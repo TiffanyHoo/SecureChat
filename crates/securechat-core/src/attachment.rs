@@ -5,11 +5,21 @@ use crate::{Error, Result};
 
 pub const ATTACHMENT_CHUNK_SIZE: usize = 64 * 1024;
 pub const MAX_ATTACHMENT_SIZE: usize = 20 * 1024 * 1024;
+/// 图片最大分片数（20 MiB / 64 KiB）
 pub const MAX_ATTACHMENT_CHUNKS: u32 = 320;
+/// 通用文件单文件上限（issue #24）
+pub const MAX_FILE_SIZE: usize = 200 * 1024 * 1024;
+/// 任意附件的最大分片数，按文件上限计算
+pub const MAX_FILE_CHUNKS: u32 = MAX_FILE_SIZE as u32 / ATTACHMENT_CHUNK_SIZE as u32;
+/// 单个会话内允许落盘的入站文件总字节数
+pub const MAX_SESSION_FILE_BYTES: u64 = 1024 * 1024 * 1024;
 pub const MAX_ATTACHMENT_UID_LEN: usize = 64;
 pub const MAX_ATTACHMENT_META_SIZE: usize = 4 * 1024;
 pub const MAX_ACTIVE_INBOUND_ATTACHMENTS: usize = 2;
 pub const ATTACHMENT_STALL_TIMEOUT_SECS: u64 = 60;
+pub const MAX_FILE_NAME_LEN: usize = 255;
+const MAX_MIME_LEN: usize = 127;
+const FALLBACK_MIME: &str = "application/octet-stream";
 
 pub const ALLOWED_IMAGE_MIME_TYPES: [&str; 4] =
     ["image/png", "image/jpeg", "image/gif", "image/webp"];
@@ -26,17 +36,35 @@ pub struct AttachmentMeta {
     pub width: u32,
     #[serde(default)]
     pub height: u32,
+    /// 文件名；仅通用文件携带，图片为空。旧版会忽略该字段
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 impl AttachmentMeta {
+    pub fn is_image(&self) -> bool {
+        is_allowed_image_mime(&self.mime)
+    }
+
     pub fn validate(&self) -> Result<()> {
         if !validate_attachment_uid(&self.uid) {
             return Err(Error::Protocol("invalid attachment uid".into()));
         }
-        if !is_allowed_image_mime(&self.mime) {
-            return Err(Error::Protocol("unsupported attachment mime type".into()));
-        }
-        if self.size == 0 || self.size > MAX_ATTACHMENT_SIZE as u64 {
+        let limit = if self.is_image() {
+            MAX_ATTACHMENT_SIZE as u64
+        } else {
+            if !is_valid_file_mime(&self.mime) {
+                return Err(Error::Protocol("unsupported attachment mime type".into()));
+            }
+            let Some(name) = self.name.as_deref().filter(|name| is_valid_file_name(name)) else {
+                return Err(Error::Protocol("invalid attachment file name".into()));
+            };
+            if name.len() != sanitize_file_name(name).len() || !is_valid_file_name(name) {
+                return Err(Error::Protocol("invalid attachment file name".into()));
+            }
+            MAX_FILE_SIZE as u64
+        };
+        if self.size == 0 || self.size > limit {
             return Err(Error::Protocol("attachment size is out of range".into()));
         }
         let expected = expected_chunks(self.size)
@@ -78,6 +106,8 @@ pub enum AttachmentAbortReason {
     HashMismatch,
     Protocol,
     Timeout,
+    /// 临时目录不可写或本会话落盘预算已用尽（issue #24）；旧版会归为 Unknown
+    StorageUnavailable,
     #[serde(other)]
     Unknown,
 }
@@ -93,6 +123,7 @@ impl AttachmentAbortReason {
             Self::HashMismatch => "hash-mismatch",
             Self::Protocol => "protocol",
             Self::Timeout => "timeout",
+            Self::StorageUnavailable => "storage-unavailable",
             Self::Unknown => "protocol",
         }
     }
@@ -113,11 +144,11 @@ pub struct AttachmentChunk<'a> {
 }
 
 pub fn expected_chunks(size: u64) -> Option<u32> {
-    if size == 0 || size > MAX_ATTACHMENT_SIZE as u64 {
+    if size == 0 || size > MAX_FILE_SIZE as u64 {
         return None;
     }
     let chunks = size.div_ceil(ATTACHMENT_CHUNK_SIZE as u64);
-    if chunks == 0 || chunks > MAX_ATTACHMENT_CHUNKS as u64 {
+    if chunks == 0 || chunks > MAX_FILE_CHUNKS as u64 {
         return None;
     }
     Some(chunks as u32)
@@ -144,6 +175,86 @@ pub fn is_allowed_image_mime(mime: &str) -> bool {
     ALLOWED_IMAGE_MIME_TYPES.contains(&mime)
 }
 
+/// 文件 MIME 仅作展示用途：限定为 `type/subtype` 记号，不参与任何解析
+pub fn is_valid_file_mime(mime: &str) -> bool {
+    if mime.is_empty() || mime.len() > MAX_MIME_LEN {
+        return false;
+    }
+    let mut parts = mime.splitn(2, '/');
+    let token = |part: &str| {
+        !part.is_empty()
+            && part
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"!#$&.+-^_".contains(&byte))
+    };
+    match (parts.next(), parts.next()) {
+        (Some(kind), Some(sub)) => token(kind) && token(sub) && parts.next().is_none(),
+        _ => false,
+    }
+}
+
+/// 文件名不得为空、不得仅由空白或点组成，且在清洗后保持不变
+pub fn is_valid_file_name(name: &str) -> bool {
+    let trimmed = name.trim();
+    !trimmed.is_empty()
+        && !trimmed.chars().all(|ch| ch == '.')
+        && name.len() <= MAX_FILE_NAME_LEN
+        && sanitize_file_name(name) == name
+}
+
+/// 去掉控制字符与路径分隔符，截断到长度上限；返回值可安全用作文件名
+pub fn sanitize_file_name(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .filter(|ch| {
+            !ch.is_control() && !matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+        })
+        .collect();
+    let mut cleaned = cleaned.trim().to_string();
+    let mut end = cleaned.len().min(MAX_FILE_NAME_LEN);
+    while !cleaned.is_char_boundary(end) {
+        end -= 1;
+    }
+    cleaned.truncate(end);
+    cleaned.trim_end_matches('.').trim_end().to_string()
+}
+
+/// 依据扩展名推断展示用 MIME；未知类型回退为 `application/octet-stream`
+pub fn mime_for_file_name(name: &str) -> &'static str {
+    let extension = name.rsplit_once('.').map(|(_, ext)| ext.to_ascii_lowercase());
+    match extension.as_deref() {
+        Some("txt" | "log" | "md") => "text/plain",
+        Some("pdf") => "application/pdf",
+        Some("zip") => "application/zip",
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("json") => "application/json",
+        Some("mp3") => "audio/mpeg",
+        Some("mp4") => "video/mp4",
+        _ => FALLBACK_MIME,
+    }
+}
+
+/// 入站文件的临时目录（issue #24）：按进程隔离，其下每个连接再建随机子目录；
+/// 进程崩溃遗留的目录交由系统临时目录清理
+pub fn temp_dir() -> std::path::PathBuf {
+    std::env::temp_dir()
+        .join("securechat-files")
+        .join(std::process::id().to_string())
+}
+
+/// 清洗后的文件名；清洗后为空时回退为 uid
+pub fn safe_display_name(name: &str, uid: &str) -> String {
+    let sanitized = sanitize_file_name(name);
+    if sanitized.is_empty() {
+        uid.to_string()
+    } else {
+        sanitized
+    }
+}
+
 pub fn is_valid_sha256_hex(value: &str) -> bool {
     value.len() == 64
         && value
@@ -152,9 +263,10 @@ pub fn is_valid_sha256_hex(value: &str) -> bool {
 }
 
 pub fn sha256_hex(bytes: &[u8]) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(bytes);
-    let digest = hasher.finalize();
+    hex_digest(Sha256::digest(bytes).into())
+}
+
+pub fn hex_digest(digest: [u8; 32]) -> String {
     let mut output = String::with_capacity(64);
     for byte in digest {
         output.push_str(&format!("{byte:02x}"));
