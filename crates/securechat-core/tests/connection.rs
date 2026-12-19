@@ -511,7 +511,10 @@ fn write_source_file(len: usize) -> (std::path::PathBuf, Vec<u8>) {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let path = std::env::temp_dir().join(format!("securechat-source-{}-{unique}.bin", std::process::id()));
+    let path = std::env::temp_dir().join(format!(
+        "securechat-source-{}-{unique}.bin",
+        std::process::id()
+    ));
     let bytes: Vec<u8> = (0..len).map(|index| (index % 251) as u8).collect();
     std::fs::write(&path, &bytes).unwrap();
     (path, bytes)

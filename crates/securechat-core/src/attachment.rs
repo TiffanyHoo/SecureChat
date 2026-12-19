@@ -221,7 +221,9 @@ pub fn sanitize_file_name(name: &str) -> String {
 
 /// 依据扩展名推断展示用 MIME；未知类型回退为 `application/octet-stream`
 pub fn mime_for_file_name(name: &str) -> &'static str {
-    let extension = name.rsplit_once('.').map(|(_, ext)| ext.to_ascii_lowercase());
+    let extension = name
+        .rsplit_once('.')
+        .map(|(_, ext)| ext.to_ascii_lowercase());
     match extension.as_deref() {
         Some("txt" | "log" | "md") => "text/plain",
         Some("pdf") => "application/pdf",

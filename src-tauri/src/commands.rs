@@ -107,6 +107,8 @@ pub struct SessionSnapshot {
     peer_name: String,
     peer_supports_recall: bool,
     peer_recall_unknown: bool,
+    peer_supports_receipt: bool,
+    peer_supports_typing: bool,
     epoch: u32,
     fingerprint: String,
     next_rotation_unix_ms: Option<i64>,
@@ -122,6 +124,8 @@ impl Default for SessionSnapshot {
             peer_name: String::new(),
             peer_supports_recall: false,
             peer_recall_unknown: false,
+            peer_supports_receipt: false,
+            peer_supports_typing: false,
             epoch: 0,
             fingerprint: String::new(),
             next_rotation_unix_ms: None,
@@ -254,6 +258,8 @@ pub fn get_snapshot(state: State<'_, AppState>) -> SessionSnapshot {
         peer_name: snapshot.peer_name.unwrap_or_default(),
         peer_supports_recall: snapshot.peer_supports_recall,
         peer_recall_unknown: snapshot.peer_recall_unknown,
+        peer_supports_receipt: snapshot.peer_supports_receipt,
+        peer_supports_typing: snapshot.peer_supports_typing,
         epoch: snapshot.epoch,
         fingerprint: snapshot.fingerprint,
         next_rotation_unix_ms: snapshot.next_rotation_unix_ms,
@@ -557,6 +563,58 @@ pub async fn recall_message(
         .map_err(to_message)
 }
 
+/// 开关本端的消息回执（送达 / 已读），issue #25
+#[tauri::command]
+pub async fn set_receipts_enabled(
+    state: State<'_, AppState>,
+    session_id: u64,
+    enabled: bool,
+) -> Result<(), String> {
+    let session = state.get(session_id)?;
+    session
+        .connection
+        .set_receipts_enabled(enabled)
+        .await
+        .map_err(to_message)
+}
+
+/// 通知对端本端的输入状态，issue #25
+#[tauri::command]
+pub async fn send_typing(
+    state: State<'_, AppState>,
+    session_id: u64,
+    active: bool,
+) -> Result<(), String> {
+    let session = state.get(session_id)?;
+    session
+        .connection
+        .send_typing(active)
+        .await
+        .map_err(to_message)
+}
+
+/// 发送送达 / 已读回执，载荷只含消息标识，issue #25
+#[tauri::command]
+pub async fn send_receipt(
+    state: State<'_, AppState>,
+    session_id: u64,
+    kind: String,
+    uids: Vec<String>,
+) -> Result<(), String> {
+    if !matches!(kind.as_str(), "delivered" | "read") {
+        return Err("无效的回执类型".into());
+    }
+    if uids.is_empty() || uids.iter().any(|uid| uid.trim().is_empty()) {
+        return Err("无效的消息标识".into());
+    }
+    let session = state.get(session_id)?;
+    session
+        .connection
+        .send_receipt(kind, uids)
+        .await
+        .map_err(to_message)
+}
+
 #[tauri::command]
 pub async fn rekey_now(state: State<'_, AppState>, session_id: u64) -> Result<(), String> {
     let session = state.get(session_id)?;
@@ -577,11 +635,17 @@ pub async fn send_over(
 }
 
 pub fn shutdown(app: &AppHandle) {
+    // 退出不等待任何通知：丢弃待弹出的系统通知，断开流程限时完成
+    crate::desktop::discard_pending_toasts(app);
     let session = app.state::<AppState>().take();
     if let Some(session) = session {
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
-            let _ = session.connection.disconnect_with_reason("应用退出").await;
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_millis(1500),
+                session.connection.disconnect_with_reason("应用退出"),
+            )
+            .await;
             app.exit(0);
         });
     } else {

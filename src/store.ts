@@ -1,4 +1,9 @@
-import type { ConnectionState, SessionEvent, SessionSnapshot } from './types';
+import type {
+  ConnectionState,
+  MessageStatus,
+  SessionEvent,
+  SessionSnapshot,
+} from './types';
 
 export type OverPhase = 'idle' | 'waiting' | 'peer-asking';
 export type MessageKind = 'mine' | 'theirs' | 'system' | 'over-card';
@@ -52,6 +57,8 @@ export interface ChatMessage {
   attachment?: Attachment;
   /** 被回复消息的 uid */
   replyTo?: string;
+  /** 本端文本消息的发送状态；不展示状态时为 undefined（issue #25） */
+  status?: MessageStatus;
 }
 
 const QUOTE_MAX_CHARS = 80;
@@ -87,6 +94,18 @@ export interface SessionState {
   /** 对端是否声明支持通用文件传输；旧版对端为 false */
   /** 对端是否声明支持通用文件传输；旧版对端为 false */
   peerSupportsFile: boolean;
+  /** 对端是否声明支持消息回执；旧版对端为 false（issue #25） */
+  peerSupportsReceipt: boolean;
+  /** 对端是否声明支持输入状态指示；旧版对端为 false（issue #25） */
+  peerSupportsTyping: boolean;
+  /** 本端偏好：是否发送回执并展示消息状态 */
+  receiptsEnabled: boolean;
+  /** 本端偏好：是否发送输入状态 */
+  typingEnabled: boolean;
+  /** 对端正在输入；收到对端消息、断开或超时后清除 */
+  peerTyping: boolean;
+  /** 收到的、尚未回执已读的消息 uid */
+  unreadPeerUids: string[];
   epoch: number;
   fingerprint: string;
   nextRotationUnixMs: number | null;
@@ -96,6 +115,40 @@ export interface SessionState {
   overEnding: boolean;
   rekeying: boolean;
 }
+
+const PREFS_KEY = 'schat-prefs';
+
+/** 本地偏好（只保存在本机，不进入会话） */
+export interface Prefs {
+  receiptsEnabled: boolean;
+  typingEnabled: boolean;
+}
+
+const DEFAULT_PREFS: Prefs = { receiptsEnabled: true, typingEnabled: true };
+
+const loadPrefs = (): Prefs => {
+  try {
+    const raw = localStorage.getItem(PREFS_KEY);
+    if (!raw) return DEFAULT_PREFS;
+    const parsed = JSON.parse(raw) as Partial<Prefs>;
+    return {
+      receiptsEnabled: parsed.receiptsEnabled !== false,
+      typingEnabled: parsed.typingEnabled !== false,
+    };
+  } catch {
+    return DEFAULT_PREFS;
+  }
+};
+
+/** 更新并持久化偏好；存储不可用时仍返回新偏好，仅在本次运行内生效 */
+export const savePrefs = (prefs: Prefs): Prefs => {
+  try {
+    localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
+  } catch {
+    // 忽略：隐私模式下可能禁止本地存储
+  }
+  return prefs;
+};
 
 export const initialSessionState: SessionState = {
   sessionId: null,
@@ -108,6 +161,11 @@ export const initialSessionState: SessionState = {
   peerRecallUnknown: false,
   recallConfirmUid: null,
   peerSupportsFile: false,
+  ...loadPrefs(),
+  peerSupportsReceipt: false,
+  peerSupportsTyping: false,
+  peerTyping: false,
+  unreadPeerUids: [],
   epoch: 0,
   fingerprint: '',
   nextRotationUnixMs: null,
@@ -168,6 +226,10 @@ export type SessionAction =
   | { type: 'recall-request'; uid: string }
   | { type: 'recall-confirm-cancel' }
   | { type: 'peer-recall-confirmed' }
+  | { type: 'prefs'; prefs: Partial<Prefs> }
+  | { type: 'message-sent'; uid: string }
+  | { type: 'read-sent'; uids: string[] }
+  | { type: 'typing-timeout' }
   | { type: 'local-disconnected' };
 
 const toggleReaction = (messages: ChatMessage[], uid: string, reaction: string, self: boolean) =>
@@ -240,6 +302,9 @@ const applySnapshot = (state: SessionState, snapshot: SessionSnapshot): SessionS
     peerName: snapshot.peerName,
     peerSupportsRecall: snapshot.peerSupportsRecall,
     peerRecallUnknown: snapshot.peerRecallUnknown,
+    peerSupportsFile: state.peerSupportsFile,
+    peerSupportsReceipt: snapshot.peerSupportsReceipt,
+    peerSupportsTyping: snapshot.peerSupportsTyping,
     epoch: snapshot.epoch,
     fingerprint: snapshot.fingerprint,
     nextRotationUnixMs: snapshot.nextRotationUnixMs,
@@ -269,9 +334,15 @@ const applyEvent = (state: SessionState, event: SessionEvent): SessionState => {
         ? withSystem(next, '已连接，通信已加密。')
         : next;
     }
-    case 'message':
+    case 'message': {
+      // 对端消息到达即说明已停止输入；开启回执时记入待回执已读列表（issue #25）
+      const trackUnread = state.receiptsEnabled && state.peerSupportsReceipt && !!event.payload.uid;
       return {
         ...current,
+        peerTyping: false,
+        unreadPeerUids: trackUnread
+          ? [...current.unreadPeerUids, event.payload.uid]
+          : current.unreadPeerUids,
         messages: [
           ...current.messages,
           {
@@ -285,21 +356,45 @@ const applyEvent = (state: SessionState, event: SessionEvent): SessionState => {
           },
         ],
       };
+    }
+    case 'receipt': {
+      // 只向前推进状态：已读不被之后的送达回执覆盖
+      const rank: Record<MessageStatus, number> = { sending: 0, sent: 1, delivered: 2, read: 3 };
+      const next = event.payload.kind === 'read' ? 'read' : 'delivered';
+      const uids = new Set(event.payload.uids);
+      return {
+        ...current,
+        messages: current.messages.map((message) =>
+          message.kind === 'mine' &&
+          message.uid !== undefined &&
+          uids.has(message.uid) &&
+          message.status &&
+          rank[message.status] < rank[next]
+            ? { ...message, status: next }
+            : message,
+        ),
+      };
+    }
+    case 'typing':
+      return { ...current, peerTyping: event.payload.active };
     case 'reaction':
       return {
         ...current,
         messages: toggleReaction(current.messages, event.payload.uid, event.payload.reaction, false),
       };
-    case 'recall':
+    case 'recall': {
+      const uid = event.payload.uid;
       return {
         ...current,
+        unreadPeerUids: current.unreadPeerUids.filter((entry) => entry !== uid),
         messages: replaceWithRecall(
           current.messages,
-          event.payload.uid,
+          uid,
           'theirs',
           '对方撤回了一条消息',
         ),
       };
+    }
     case 'peer-name':
       return {
         ...current,
@@ -307,6 +402,8 @@ const applyEvent = (state: SessionState, event: SessionEvent): SessionState => {
         peerSupportsRecall: event.payload.supportsRecall,
         peerRecallUnknown: event.payload.recallUnknown === true,
         peerSupportsFile: event.payload.supportsFile === true,
+        peerSupportsReceipt: event.payload.supportsReceipt === true,
+        peerSupportsTyping: event.payload.supportsTyping === true,
       };
     case 'key-rotated':
       return {
@@ -425,6 +522,8 @@ const applyEvent = (state: SessionState, event: SessionEvent): SessionState => {
         nextRotationUnixMs: null,
         generatedCode: '',
         recallConfirmUid: null,
+        peerTyping: false,
+        unreadPeerUids: [],
         overPhase: 'idle',
         overEnding: false,
         rekeying: false,
@@ -449,6 +548,8 @@ export function sessionReducer(state: SessionState, action: SessionAction): Sess
       return applySnapshot(state, action.snapshot);
     case 'local-message': {
       const localSeq = state.localSeq + 1;
+      // 仅当本端开启回执且对端支持时展示“发送中 → 已发送 → 已送达 / 已读”
+      const trackStatus = state.receiptsEnabled && state.peerSupportsReceipt;
       return {
         ...state,
         localSeq,
@@ -462,6 +563,7 @@ export function sessionReducer(state: SessionState, action: SessionAction): Sess
             sentAtUnixMs: Date.now(),
             uid: action.uid,
             ...(action.replyTo ? { replyTo: action.replyTo } : {}),
+            ...(trackStatus ? { status: 'sending' as const } : {}),
           },
         ],
       };
@@ -642,9 +744,45 @@ export function sessionReducer(state: SessionState, action: SessionAction): Sess
         status: '已断开：本地主动断开',
         generatedCode: '',
         nextRotationUnixMs: null,
+        peerTyping: false,
+        unreadPeerUids: [],
         overPhase: 'idle',
         overEnding: false,
       };
+    case 'message-sent':
+      return {
+        ...state,
+        messages: state.messages.map((message) =>
+          message.uid === action.uid && message.kind === 'mine' && message.status === 'sending'
+            ? { ...message, status: 'sent' }
+            : message,
+        ),
+      };
+    case 'read-sent': {
+      const uids = new Set(action.uids);
+      return { ...state, unreadPeerUids: state.unreadPeerUids.filter((uid) => !uids.has(uid)) };
+    }
+    case 'typing-timeout':
+      return state.peerTyping ? { ...state, peerTyping: false } : state;
+    case 'prefs': {
+      const prefs = savePrefs({
+        receiptsEnabled: state.receiptsEnabled,
+        typingEnabled: state.typingEnabled,
+        ...action.prefs,
+      });
+      // 关闭回执后不再展示状态，也不再为已收到的消息补发已读
+      const messages = prefs.receiptsEnabled
+        ? state.messages
+        : state.messages.map((message) =>
+            message.status ? { ...message, status: undefined } : message,
+          );
+      return {
+        ...state,
+        ...prefs,
+        messages,
+        unreadPeerUids: prefs.receiptsEnabled ? state.unreadPeerUids : [],
+      };
+    }
   }
 }
 

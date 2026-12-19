@@ -17,6 +17,9 @@ const mocks = vi.hoisted(() => ({
   recallMessage: vi.fn(),
   rekeyNow: vi.fn(),
   sendOver: vi.fn(),
+  sendTyping: vi.fn().mockResolvedValue(undefined),
+  sendReceipt: vi.fn().mockResolvedValue(undefined),
+  setReceiptsEnabled: vi.fn().mockResolvedValue(undefined),
   eventHandler: undefined as ((event: SessionEvent) => void) | undefined,
   onSessionEvent: vi.fn(),
   getSnapshot: vi.fn(),
@@ -36,6 +39,9 @@ vi.mock('./api', () => ({
   recallMessage: mocks.recallMessage,
   rekeyNow: mocks.rekeyNow,
   sendOver: mocks.sendOver,
+  sendTyping: mocks.sendTyping,
+  sendReceipt: mocks.sendReceipt,
+  setReceiptsEnabled: mocks.setReceiptsEnabled,
   onSessionEvent: mocks.onSessionEvent,
   getSnapshot: mocks.getSnapshot,
 }));
@@ -50,6 +56,8 @@ const emptySnapshot: SessionSnapshot = {
   peerName: '',
   peerSupportsRecall: true,
   peerRecallUnknown: false,
+  peerSupportsReceipt: false,
+  peerSupportsTyping: false,
   epoch: 0,
   fingerprint: '',
   nextRotationUnixMs: null,
@@ -100,6 +108,25 @@ describe('App', () => {
     expect(screen.getByLabelText('我的显示名')).toHaveValue('老用户');
   });
 
+/** 会话状态事件；established 带密钥信息，其余状态为占位值 */
+const stateEvent = (seq: number, state: 'listening' | 'handshaking' | 'established') => ({
+  sessionId: 1,
+  seq,
+  kind: 'state' as const,
+  payload: {
+    state,
+    status:
+      state === 'listening'
+        ? '房间已创建，等待对方加入…'
+        : state === 'handshaking'
+          ? '正在协商端到端加密密钥…'
+          : '安全会话已建立',
+    epoch: 0,
+    fingerprint: state === 'established' ? 'abc' : '',
+    nextRotationUnixMs: state === 'established' ? Date.now() + 600_000 : null,
+  },
+});
+
   it('创建后进入房间并展示可复制的房间码', async () => {
     render(<App />);
     await waitFor(() => expect(mocks.onSessionEvent).toHaveBeenCalled());
@@ -110,6 +137,9 @@ describe('App', () => {
       expect(mocks.createRoom).toHaveBeenCalledWith({ displayName: '小明' }),
     );
     expect(screen.getByText('等待对方加入…')).toBeInTheDocument();
+    act(() => {
+      mocks.eventHandler?.(stateEvent(1, 'listening'));
+    });
     expect(screen.getByRole('button', { name: '复制房间码' })).toBeEnabled();
   });
 
@@ -119,21 +149,24 @@ describe('App', () => {
     completeNameSetup('小明');
     fireEvent.click(screen.getByRole('button', { name: '创建房间' }));
     await screen.findByLabelText('消息内容');
+    act(() => {
+      mocks.eventHandler?.(stateEvent(1, 'listening'));
+    });
+    // 等待对方加入时房间码仍需分享
+    expect(screen.getByRole('button', { name: '复制房间码' })).toBeInTheDocument();
 
     act(() => {
-      mocks.eventHandler?.({
-        sessionId: 1,
-        seq: 1,
-        kind: 'state',
-        payload: {
-          state: 'established',
-          status: '安全会话已建立',
-          epoch: 0,
-          fingerprint: 'abc',
-          nextRotationUnixMs: Date.now() + 600_000,
-        },
-      });
+      mocks.eventHandler?.(stateEvent(2, 'handshaking'));
     });
+    // 对端已开始连接，房间码不再需要分享（issue #17）
+    expect(screen.queryByRole('button', { name: '复制房间码' })).not.toBeInTheDocument();
+
+    act(() => {
+      mocks.eventHandler?.(stateEvent(3, 'established'));
+    });
+    // 双方已连通，房间码不再需要分享（issue #17）
+    expect(screen.queryByRole('button', { name: '复制房间码' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '取消等待' })).not.toBeInTheDocument();
 
     const input = screen.getByLabelText('消息内容');
     fireEvent.change(input, { target: { value: '加密消息' } });

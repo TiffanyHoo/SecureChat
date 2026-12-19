@@ -67,7 +67,7 @@ fn invalid_frames_are_rejected() {
         bytes[4] = FrameType::Data as u8;
         assert!(matches!(decode_frame(&bytes), Err(Error::InvalidFrame(_))));
     }
-    for frame_type in [0_u8, 15, 255] {
+    for frame_type in [0_u8, 17, 255] {
         let mut bytes = vec![0_u8; HEADER_SIZE];
         bytes[..4].copy_from_slice(&(HEADER_SIZE as u32).to_be_bytes());
         bytes[4] = frame_type;
@@ -120,8 +120,9 @@ fn json_payloads_match_dotnet_camel_case() {
         r#"{"name":"Alice","features":["recall"],"appVersion":"1.9.2"}"#
     );
     // 1.9.1 发来的 Profile 没有 appVersion 字段
-    let peer = serde_json::from_slice::<ProfileMessage>(br#"{"name":"Alice","features":["recall"]}"#)
-        .unwrap();
+    let peer =
+        serde_json::from_slice::<ProfileMessage>(br#"{"name":"Alice","features":["recall"]}"#)
+            .unwrap();
     assert!(peer.app_version.is_none());
     assert_eq!(
         serde_json::to_string(&OverMessage {

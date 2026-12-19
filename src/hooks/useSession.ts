@@ -6,6 +6,7 @@ import {
   isConnected,
   sessionReducer,
   type ChatMessage,
+  type Prefs,
   type SessionAction,
   type SessionState,
 } from '../store';
@@ -22,6 +23,10 @@ const wait = (milliseconds: number) => new Promise((resolve) => setTimeout(resol
 
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 const MAX_FILE_BYTES = 200 * 1024 * 1024;
+/** 输入状态的最小通知间隔 */
+const TYPING_INTERVAL_MS = 3000;
+/** 对端输入提示无后续帧时的自动消失时间 */
+const PEER_TYPING_TIMEOUT_MS = 5000;
 /** 按图片通道发送的扩展名 */
 const IMAGE_EXTENSION = /\.(png|jpe?g|gif|webp)$/i;
 
@@ -245,22 +250,89 @@ export function useSession() {
     }
   }, [dispatch]);
 
+  // 输入状态（issue #25）：输入时最多每 3 秒通知一次，清空、发送、失焦时通知停止
+  const typingRef = useRef({ active: false, sentAt: 0 });
+
+  const sendTyping = useCallback(async (active: boolean) => {
+    const current = stateRef.current;
+    if (current.sessionId === null || !isConnected(current)) return;
+    // 对端未声明能力时不发帧，避免旧版对端因未知帧类型断开
+    if (!current.typingEnabled || !current.peerSupportsTyping) return;
+    await api.sendTyping(current.sessionId, active).catch(() => undefined);
+  }, []);
+
+  const stopTyping = useCallback(() => {
+    if (!typingRef.current.active) return;
+    typingRef.current.active = false;
+    void sendTyping(false);
+  }, [sendTyping]);
+
+  const noteTyping = useCallback(
+    (text: string) => {
+      if (!text.trim()) {
+        stopTyping();
+        return;
+      }
+      const now = Date.now();
+      if (typingRef.current.active && now - typingRef.current.sentAt < TYPING_INTERVAL_MS) return;
+      typingRef.current = { active: true, sentAt: now };
+      void sendTyping(true);
+    },
+    [stopTyping, sendTyping],
+  );
+
+  useEffect(() => {
+    window.addEventListener('blur', stopTyping);
+    return () => window.removeEventListener('blur', stopTyping);
+  }, [stopTyping]);
+
+  // 对端输入提示的保底超时：对端失焦或断线前未来得及发送停止帧也能自动消失
+  useEffect(() => {
+    if (!state.peerTyping) return;
+    const timer = setTimeout(() => dispatch({ type: 'typing-timeout' }), PEER_TYPING_TIMEOUT_MS);
+    return () => clearTimeout(timer);
+  }, [state.peerTyping, dispatch]);
+
+  // 已读回执：窗口可见且获得焦点时，把尚未回执的对端消息标记为已读
+  useEffect(() => {
+    const uids = state.unreadPeerUids;
+    if (uids.length === 0 || state.sessionId === null) return;
+    if (document.visibilityState !== 'visible' || !document.hasFocus()) return;
+    dispatch({ type: 'read-sent', uids });
+    api.sendReceipt(state.sessionId, 'read', uids).catch(() => undefined);
+  }, [state.unreadPeerUids, state.sessionId, dispatch]);
+
+  // 回执开关同步到 Rust 侧：会话建立或偏好变化后立即生效
+  useEffect(() => {
+    if (state.sessionId === null || state.connectionState !== 'established') return;
+    api.setReceiptsEnabled(state.sessionId, state.receiptsEnabled).catch(() => undefined);
+  }, [state.sessionId, state.connectionState, state.receiptsEnabled]);
+
+  const setPrefs = useCallback(
+    (prefs: Partial<Prefs>) => dispatch({ type: 'prefs', prefs }),
+    [dispatch],
+  );
+
   const sendMessage = useCallback(
     async (sender: string, content: string, replyTo?: string) => {
       const current = stateRef.current;
       const text = content.trim();
       if (current.sessionId === null || !isConnected(current) || !text) return false;
       const uid = newMessageUid();
+      stopTyping();
       dispatch({ type: 'local-message', sender, content: text, uid, replyTo });
       try {
         await api.sendMessage(current.sessionId, uid, text, replyTo);
+        if (stateRef.current.sessionId === current.sessionId) {
+          dispatch({ type: 'message-sent', uid });
+        }
         return true;
       } catch (error) {
         dispatch({ type: 'command-error', message: `发送失败：${errorMessage(error)}` });
         return false;
       }
     },
-    [dispatch],
+    [dispatch, stopTyping],
   );
 
   const sendImage = useCallback(
@@ -580,5 +652,8 @@ export function useSession() {
     cancelOver,
     respondOver,
     copyRoomCode,
+    noteTyping,
+    stopTyping,
+    setPrefs,
   };
 }

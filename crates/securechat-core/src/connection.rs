@@ -28,15 +28,17 @@ use crate::crypto::{
 };
 use crate::diag::{self, DiagLevel};
 use crate::protocol::{
-    read_frame, write_frame, ChatMessage, Frame, FrameType, OverMessage, ProfileMessage,
-    ReactionMessage, RecallMessage, recall_support, FEATURE_FILE, FEATURE_RECALL,
-    FILE_RECALL_ENABLED, RecallSupport,
+    read_frame, recall_support, write_frame, ChatMessage, Frame, FrameType, OverMessage,
+    ProfileMessage, ReactionMessage, RecallMessage, RecallSupport, ReceiptMessage, TypingMessage,
+    FEATURE_FILE, FEATURE_RECALL, FEATURE_RECEIPT, FEATURE_TYPING, FILE_RECALL_ENABLED,
 };
 use crate::{Error, Result};
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const REKEY_TIMEOUT: Duration = Duration::from_secs(10);
 const DISCONNECT_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
+/// 对端“正在输入”帧的最小处理间隔，避免对端高频发送时界面反复刷新（issue #25）
+const TYPING_MIN_INTERVAL: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -119,6 +121,20 @@ pub enum ConnectionEvent {
         recall_unknown: bool,
         /// 对端是否声明支持通用文件传输（旧版未声明时为 false）
         supports_file: bool,
+        /// 对端是否声明支持消息回执（issue #25）
+        supports_receipt: bool,
+        /// 对端是否声明支持输入状态指示（issue #25）
+        supports_typing: bool,
+    },
+    /// 对端发来的回执；`uids` 仅含本端发送过的消息标识（issue #25）
+    Receipt {
+        uids: Vec<String>,
+        /// `delivered` 或 `read`
+        kind: String,
+    },
+    /// 对端输入状态变化（issue #25）
+    Typing {
+        active: bool,
     },
     KeyRotated {
         epoch: u32,
@@ -189,6 +205,10 @@ pub struct ConnectionSnapshot {
     pub peer_recall_unknown: bool,
     /// 对端通过 Profile 声明支持通用文件传输；未声明（含旧版）时为 false
     pub peer_supports_file: bool,
+    /// 对端通过 Profile 声明支持消息回执；未声明时为 false，此时不发送回执帧
+    pub peer_supports_receipt: bool,
+    /// 对端通过 Profile 声明支持输入状态指示；未声明时为 false，此时不发送输入状态帧
+    pub peer_supports_typing: bool,
 }
 
 impl ConnectionSnapshot {
@@ -203,6 +223,8 @@ impl ConnectionSnapshot {
             peer_supports_recall: false,
             peer_recall_unknown: false,
             peer_supports_file: false,
+            peer_supports_receipt: false,
+            peer_supports_typing: false,
         }
     }
 }
@@ -253,6 +275,22 @@ enum Command {
     },
     SetDisplayName {
         name: String,
+        response: Response,
+    },
+    /// 发送输入状态（issue #25）
+    SendTyping {
+        active: bool,
+        response: Response,
+    },
+    /// 发送送达 / 已读回执（issue #25）
+    SendReceipt {
+        kind: String,
+        uids: Vec<String>,
+        response: Response,
+    },
+    /// 开关本端回执：关闭后不发送回执，对端的消息状态停留在已发送
+    SetReceiptsEnabled {
+        enabled: bool,
         response: Response,
     },
     Rekey {
@@ -525,12 +563,39 @@ impl SecureConnection {
     }
 
     pub async fn set_display_name(&self, name: impl Into<String>) -> Result<()> {
+        self.respond(|response| Command::SetDisplayName {
+            name: name.into(),
+            response,
+        })
+        .await
+    }
+
+    /// 通知对端本端正在输入或已停止输入；对端未声明 `typing` 能力时不发送任何帧
+    pub async fn send_typing(&self, active: bool) -> Result<()> {
+        self.respond(|response| Command::SendTyping { active, response })
+            .await
+    }
+
+    /// 发送送达或已读回执；对端未声明 `receipt` 能力时不发送任何帧
+    pub async fn send_receipt(&self, kind: impl Into<String>, uids: Vec<String>) -> Result<()> {
+        self.respond(|response| Command::SendReceipt {
+            kind: kind.into(),
+            uids,
+            response,
+        })
+        .await
+    }
+
+    pub async fn set_receipts_enabled(&self, enabled: bool) -> Result<()> {
+        self.respond(|response| Command::SetReceiptsEnabled { enabled, response })
+            .await
+    }
+
+    /// 发送只带响应通道、载荷固定的命令
+    async fn respond(&self, make: impl FnOnce(Response) -> Command) -> Result<()> {
         let (response, result) = oneshot::channel();
         self.commands
-            .send(Command::SetDisplayName {
-                name: name.into(),
-                response,
-            })
+            .send(make(response))
             .await
             .map_err(|_| Error::Closed)?;
         result.await.map_err(|_| Error::Closed)?
@@ -731,6 +796,14 @@ struct Actor {
     inbound_file_bytes: u64,
     /// 入站文件的临时目录，首次收到文件时创建
     temp_dir: Option<std::path::PathBuf>,
+    /// 本端发送的文本消息标识，用于过滤对端回执（issue #25）
+    outbound_uids: HashSet<String>,
+    /// 本端是否发送送达 / 已读回执
+    receipts_enabled: bool,
+    /// 对端是否正在输入
+    peer_typing: bool,
+    /// 对端最近一次输入状态帧的时刻，用于限制处理频率
+    peer_typing_at: Option<Instant>,
     rekey: Option<RekeyState>,
     last_receive: Instant,
     last_send: Instant,
@@ -770,6 +843,10 @@ impl Actor {
             inbound_uids: HashSet::new(),
             inbound_file_bytes: 0,
             temp_dir: None,
+            outbound_uids: HashSet::new(),
+            receipts_enabled: true,
+            peer_typing: false,
+            peer_typing_at: None,
             rekey: None,
             last_receive: Instant::now(),
             last_send: Instant::now(),
@@ -848,7 +925,7 @@ impl Actor {
                     return Ok(StartupStep::Stream(accepted?.0, false));
                 }
                 command = self.commands.recv() => {
-                    if let Some(end) = Self::preestablish_command(command) {
+                    if let Some(end) = self.preestablish_command(command) {
                         return Ok(StartupStep::End(end));
                     }
                 }
@@ -865,7 +942,7 @@ impl Actor {
                     return Ok(StartupStep::Stream(connected?, true));
                 }
                 command = self.commands.recv() => {
-                    if let Some(end) = Self::preestablish_command(command) {
+                    if let Some(end) = self.preestablish_command(command) {
                         return Ok(StartupStep::End(end));
                     }
                 }
@@ -873,7 +950,7 @@ impl Actor {
         }
     }
 
-    fn preestablish_command(command: Option<Command>) -> Option<SessionEnd> {
+    fn preestablish_command(&mut self, command: Option<Command>) -> Option<SessionEnd> {
         match command {
             Some(Command::Disconnect { reason, response }) => {
                 Some(SessionEnd::local(reason, response))
@@ -886,8 +963,16 @@ impl Actor {
             | Some(Command::SendFile { response, .. })
             | Some(Command::CancelAttachment { response, .. })
             | Some(Command::SetDisplayName { response, .. })
+            | Some(Command::SendTyping { response, .. })
+            | Some(Command::SendReceipt { response, .. })
             | Some(Command::Rekey { response }) => {
                 let _ = response.send(Err(Error::NotEstablished));
+                None
+            }
+            // 偏好在会话建立前保存，建立后立即生效
+            Some(Command::SetReceiptsEnabled { enabled, response }) => {
+                self.receipts_enabled = enabled;
+                let _ = response.send(Ok(()));
                 None
             }
             None => Some(SessionEnd::local("connection handle dropped".into(), None)),
@@ -895,10 +980,10 @@ impl Actor {
     }
 
     async fn handshake(&mut self, stream: &mut TcpStream, i_am_a: bool) -> Result<HandshakeStep> {
-        let handshake = tokio::time::timeout(
-            HANDSHAKE_TIMEOUT,
-            perform_handshake(stream, &self.psk, i_am_a),
-        );
+        // 握手期间仍需可变借用 self 处理命令，因此不把 self.psk 的借用带进选择循环
+        let psk = self.psk.clone();
+        let handshake =
+            tokio::time::timeout(HANDSHAKE_TIMEOUT, perform_handshake(stream, &psk, i_am_a));
         tokio::pin!(handshake);
         loop {
             tokio::select! {
@@ -907,7 +992,7 @@ impl Actor {
                     return Ok(HandshakeStep::Keys(keys));
                 }
                 command = self.commands.recv() => {
-                    if let Some(end) = Self::preestablish_command(command) {
+                    if let Some(end) = self.preestablish_command(command) {
                         return Ok(HandshakeStep::End(end));
                     }
                 }
@@ -984,7 +1069,7 @@ impl Actor {
                 response,
             }) => {
                 let payload = serde_json::to_vec(&ChatMessage {
-                    uid,
+                    uid: uid.clone(),
                     content,
                     reply_to,
                 })
@@ -995,6 +1080,8 @@ impl Actor {
                     let _ = response.send(Err(error));
                     return Err(Error::Protocol(reason));
                 }
+                // 只登记本端发送的文本消息，对端回执中其它标识一律忽略
+                self.outbound_uids.insert(uid);
                 let _ = response.send(Ok(()));
             }
             Some(Command::SendOver { kind, response }) => {
@@ -1030,7 +1117,7 @@ impl Actor {
             }) => {
                 // 明确不支持的对端会因无法识别撤回帧而断开会话，始终拒绝。
                 // 能力未知（可能是 1.9.0）时需用户确认后强制发送。
-                if !self.peer_supports_recall() && !(force && self.peer_recall_unknown()) {
+                if !(self.peer_supports_recall() || force && self.peer_recall_unknown()) {
                     let _ = response.send(Err(Error::Unsupported(
                         "peer does not support recall".into(),
                     )));
@@ -1084,6 +1171,37 @@ impl Actor {
                 }
                 let _ = response.send(Ok(()));
             }
+            // 以下命令只有在对端声明对应能力时才发帧；旧版收到未知帧类型会中止会话
+            Some(Command::SendTyping { active, response }) => {
+                let result = if self.peer_supports_typing() {
+                    self.send_json(FrameType::Typing, &TypingMessage { active })
+                        .await
+                } else {
+                    Ok(())
+                };
+                let _ = response.send(result);
+            }
+            Some(Command::SendReceipt {
+                kind,
+                uids,
+                response,
+            }) => {
+                let uids: Vec<String> = uids
+                    .into_iter()
+                    .filter(|uid| self.inbound_uids.contains(uid))
+                    .collect();
+                let result = if uids.is_empty() || !self.peer_supports_receipt() {
+                    Ok(())
+                } else {
+                    self.send_json(FrameType::Receipt, &ReceiptMessage { kind, uids })
+                        .await
+                };
+                let _ = response.send(result);
+            }
+            Some(Command::SetReceiptsEnabled { enabled, response }) => {
+                self.receipts_enabled = enabled;
+                let _ = response.send(Ok(()));
+            }
             Some(Command::Rekey { response }) => {
                 if let Some(rekey) = self.rekey.as_mut() {
                     rekey.waiters.push(response);
@@ -1114,15 +1232,37 @@ impl Actor {
             == RecallSupport::Unknown
     }
 
+    fn peer_supports_receipt(&self) -> bool {
+        self.peer_features.iter().any(|f| f == FEATURE_RECEIPT)
+    }
+
+    fn peer_supports_typing(&self) -> bool {
+        self.peer_features.iter().any(|f| f == FEATURE_TYPING)
+    }
+
+    /// 序列化并加密发送一个 JSON 载荷
+    async fn send_json<T: Serialize>(&mut self, frame_type: FrameType, message: &T) -> Result<()> {
+        let payload =
+            serde_json::to_vec(message).map_err(|error| Error::Protocol(error.to_string()))?;
+        self.send_encrypted(frame_type, &payload).await
+    }
+
     /// 发送携带显示名和能力声明的 Profile
     async fn send_profile(&mut self) -> Result<()> {
-        let payload = serde_json::to_vec(&ProfileMessage {
-            name: self.my_name.clone(),
-            features: vec![FEATURE_RECALL.to_string(), FEATURE_FILE.to_string()],
-            app_version: Some(env!("CARGO_PKG_VERSION").to_string()),
-        })
-        .map_err(|error| Error::Protocol(error.to_string()))?;
-        self.send_encrypted(FrameType::Profile, &payload).await
+        self.send_json(
+            FrameType::Profile,
+            &ProfileMessage {
+                name: self.my_name.clone(),
+                features: vec![
+                    FEATURE_RECALL.to_string(),
+                    FEATURE_FILE.to_string(),
+                    FEATURE_RECEIPT.to_string(),
+                    FEATURE_TYPING.to_string(),
+                ],
+                app_version: Some(env!("CARGO_PKG_VERSION").to_string()),
+            },
+        )
+        .await
     }
 
     async fn handle_frame(&mut self, frame: Frame) -> Result<Option<SessionEnd>> {
@@ -1134,6 +1274,20 @@ impl Actor {
                     .map_err(|_| Error::Protocol("malformed chat message JSON".into()))?;
                 if !message.uid.is_empty() {
                     self.inbound_uids.insert(message.uid.clone());
+                }
+                // 送达回执：收到即回复，与窗口是否在前台无关（issue #25）
+                let ack_uid = (self.receipts_enabled && self.peer_supports_receipt())
+                    .then(|| message.uid.clone())
+                    .filter(|uid| !uid.is_empty());
+                if let Some(uid) = ack_uid {
+                    self.send_json(
+                        FrameType::Receipt,
+                        &ReceiptMessage {
+                            kind: "delivered".to_string(),
+                            uids: vec![uid],
+                        },
+                    )
+                    .await?;
                 }
                 let _ = self.events.send(ConnectionEvent::Message {
                     uid: message.uid,
@@ -1152,12 +1306,16 @@ impl Actor {
                 let peer_supports_recall = support == RecallSupport::Supported;
                 let peer_recall_unknown = support == RecallSupport::Unknown;
                 let peer_supports_file = profile.features.iter().any(|f| f == FEATURE_FILE);
+                let peer_supports_receipt = profile.features.iter().any(|f| f == FEATURE_RECEIPT);
+                let peer_supports_typing = profile.features.iter().any(|f| f == FEATURE_TYPING);
                 self.peer_features = profile.features;
                 self.peer_app_version = profile.app_version;
                 update_snapshot(&self.snapshot, |snapshot| {
                     snapshot.peer_supports_recall = peer_supports_recall;
                     snapshot.peer_recall_unknown = peer_recall_unknown;
                     snapshot.peer_supports_file = peer_supports_file;
+                    snapshot.peer_supports_receipt = peer_supports_receipt;
+                    snapshot.peer_supports_typing = peer_supports_typing;
                 });
                 if profile.name.is_empty() {
                     return Ok(None);
@@ -1171,6 +1329,46 @@ impl Actor {
                     supports_recall: peer_supports_recall,
                     recall_unknown: peer_recall_unknown,
                     supports_file: peer_supports_file,
+                    supports_receipt: peer_supports_receipt,
+                    supports_typing: peer_supports_typing,
+                });
+            }
+            // 回执只接受本端发送过的消息标识，其余静默忽略（issue #25）
+            FrameType::Receipt => {
+                let plaintext = self.decrypt_incoming(&frame)?;
+                let Ok(receipt) = serde_json::from_slice::<ReceiptMessage>(&plaintext) else {
+                    return Ok(None);
+                };
+                let uids: Vec<String> = receipt
+                    .uids
+                    .into_iter()
+                    .filter(|uid| self.outbound_uids.contains(uid))
+                    .collect();
+                if !uids.is_empty() {
+                    let _ = self.events.send(ConnectionEvent::Receipt {
+                        uids,
+                        kind: receipt.kind,
+                    });
+                }
+            }
+            FrameType::Typing => {
+                let plaintext = self.decrypt_incoming(&frame)?;
+                let Ok(typing) = serde_json::from_slice::<TypingMessage>(&plaintext) else {
+                    return Ok(None);
+                };
+                // 限频：停止输入始终生效，开始输入每秒最多处理一次
+                let now = Instant::now();
+                let limited = typing.active
+                    && self
+                        .peer_typing_at
+                        .is_some_and(|at| now.saturating_duration_since(at) < TYPING_MIN_INTERVAL);
+                if limited || typing.active == self.peer_typing {
+                    return Ok(None);
+                }
+                self.peer_typing_at = Some(now);
+                self.peer_typing = typing.active;
+                let _ = self.events.send(ConnectionEvent::Typing {
+                    active: typing.active,
                 });
             }
             FrameType::Rekey => self.handle_rekey(frame).await?,
@@ -1403,7 +1601,12 @@ impl Actor {
 
     /// 移除入站附件并删除其临时文件
     fn take_inbound(&mut self, uid: &str) -> Option<InboundAttachment> {
-        let inbound = self.inbound_attachments.remove(uid)?;
+        let mut inbound = self.inbound_attachments.remove(uid)?;
+        // 未完成的图片缓冲属于明文，移除前覆写（issue #26）
+        if let InboundSink::Memory(buffer) = &mut inbound.sink {
+            use zeroize::Zeroize;
+            buffer.zeroize();
+        }
         if let InboundSink::File(state) = &inbound.sink {
             let path = state.path.clone();
             tokio::spawn(async move {
@@ -1427,7 +1630,11 @@ impl Actor {
             tokio::fs::create_dir_all(&dir).await?;
             self.temp_dir = Some(dir);
         }
-        let path = self.temp_dir.as_ref().expect("temp dir").join(format!("{uid}.part"));
+        let path = self
+            .temp_dir
+            .as_ref()
+            .expect("temp dir")
+            .join(format!("{uid}.part"));
         // 同一 uid 不可能并存，残留文件直接覆盖
         let file = tokio::fs::OpenOptions::new()
             .write(true)
@@ -1480,13 +1687,8 @@ impl Actor {
                             let _ = self
                                 .send_abort(&uid, AttachmentAbortReason::Cancelled)
                                 .await;
-                            self.emit_attachment_failed(
-                                &uid,
-                                AttachmentAbortReason::Cancelled,
-                            );
-                            return Err(Error::InvalidInput(format!(
-                                "读取发送文件失败：{error}"
-                            )));
+                            self.emit_attachment_failed(&uid, AttachmentAbortReason::Cancelled);
+                            return Err(Error::InvalidInput(format!("读取发送文件失败：{error}")));
                         }
                     }
                 }
@@ -1592,10 +1794,7 @@ impl Actor {
                     let _ = self
                         .send_abort(&uid, AttachmentAbortReason::StorageUnavailable)
                         .await;
-                    self.emit_attachment_failed(
-                        &uid,
-                        AttachmentAbortReason::StorageUnavailable,
-                    );
+                    self.emit_attachment_failed(&uid, AttachmentAbortReason::StorageUnavailable);
                     return Ok(());
                 }
             }
@@ -1661,15 +1860,13 @@ impl Actor {
                         buffer.extend_from_slice(chunk.data);
                         Ok(())
                     }
-                    InboundSink::File(state) => {
-                        match state.file.write_all(chunk.data).await {
-                            Ok(()) => {
-                                state.hasher.update(chunk.data);
-                                Ok(())
-                            }
-                            Err(_) => Err(()),
+                    InboundSink::File(state) => match state.file.write_all(chunk.data).await {
+                        Ok(()) => {
+                            state.hasher.update(chunk.data);
+                            Ok(())
                         }
-                    }
+                        Err(_) => Err(()),
+                    },
                 };
                 if append.is_err() {
                     failure = Some(AttachmentAbortReason::Protocol);
@@ -2097,6 +2294,10 @@ impl Actor {
         self.outbound_attachment = None;
         self.inbound_attachments.clear();
         self.inbound_uids.clear();
+        // 回执与输入状态都是会话内的临时状态，断开后不得影响下一次会话
+        self.outbound_uids.clear();
+        self.peer_typing = false;
+        self.peer_typing_at = None;
         self.cleanup_temp_files().await;
         self.keys = None;
         self.previous_recv_keys = None;
@@ -2262,7 +2463,11 @@ mod tests {
     }
 
     fn test_actor() -> Actor {
-        let (events, _) = mpsc::unbounded_channel();
+        test_actor_with_events().0
+    }
+
+    fn test_actor_with_events() -> (Actor, mpsc::UnboundedReceiver<ConnectionEvent>) {
+        let (events, receiver) = mpsc::unbounded_channel();
         let (_, commands) = mpsc::channel(1);
         let snapshot = Arc::new(RwLock::new(ConnectionSnapshot::new(
             ConnState::Established,
@@ -2277,7 +2482,216 @@ mod tests {
             commands,
         );
         actor.keys = Some(test_keys(0));
+        (actor, receiver)
+    }
+
+    fn sealed(actor: &Actor, frame_type: FrameType, counter: u32, payload: &[u8]) -> Frame {
+        let keys = actor.keys.as_ref().unwrap();
+        let payload = seal(
+            keys.peer_key(),
+            keys.peer_nonce_base(),
+            counter,
+            frame_type,
+            keys.epoch,
+            payload,
+        )
+        .unwrap();
+        Frame::new(frame_type, keys.epoch, payload).unwrap()
+    }
+
+    /// 解密本端发出的帧，用于断言载荷内容
+    fn outgoing_plaintext(actor: &Actor, frame: &Frame) -> String {
+        let keys = actor.keys.as_ref().unwrap();
+        String::from_utf8(
+            open(
+                keys.my_key(),
+                keys.my_nonce_base(),
+                frame.frame_type,
+                frame.epoch,
+                &frame.payload,
+            )
+            .unwrap(),
+        )
+        .unwrap()
+    }
+
+    /// 读取对端（测试中的本地 TCP 服务端）在限时内收到的下一帧；超时返回 `Ok(None)`
+    async fn next_wire_frame(read: &mut OwnedReadHalf) -> Result<Option<Frame>> {
+        match tokio::time::timeout(Duration::from_millis(500), read_frame(read)).await {
+            Ok(result) => result,
+            Err(_) => Ok(None),
+        }
+    }
+
+    /// 在 attach_writer 基础上返回服务端读写半部，用于读取本端实际发出的帧
+    async fn attach_writer_and_peer(actor: &mut Actor) -> (OwnedWriteHalf, OwnedReadHalf) {
+        let (server, _client_read) = attach_writer(actor).await;
+        let (peer_read, peer_write) = server.into_split();
+        (peer_write, peer_read)
+    }
+
+    #[tokio::test]
+    async fn receipt_and_typing_frames_require_peer_capability() {
+        let (mut actor, mut events) = test_actor_with_events();
+        let (_peer_write, mut peer_read) = attach_writer_and_peer(&mut actor).await;
+
+        // 对端尚未声明能力：不发送任何帧，旧版对端不会因未知帧类型断开
         actor
+            .handle_command(Some(Command::SendTyping {
+                active: true,
+                response: oneshot::channel().0,
+            }))
+            .await
+            .unwrap();
+        assert!(
+            next_wire_frame(&mut peer_read).await.unwrap().is_none(),
+            "未声明能力时不应发出任何帧"
+        );
+
+        actor
+            .handle_frame(sealed(
+                &actor,
+                FrameType::Profile,
+                1,
+                br#"{"name":"peer","features":["receipt","typing"]}"#,
+            ))
+            .await
+            .unwrap();
+        {
+            let snapshot = actor.snapshot.read().unwrap();
+            assert!(snapshot.peer_supports_receipt && snapshot.peer_supports_typing);
+        }
+
+        // 声明能力后：输入状态帧正常发出
+        actor
+            .handle_command(Some(Command::SendTyping {
+                active: true,
+                response: oneshot::channel().0,
+            }))
+            .await
+            .unwrap();
+        assert_eq!(
+            next_wire_frame(&mut peer_read)
+                .await
+                .unwrap()
+                .map(|frame| frame.frame_type),
+            Some(FrameType::Typing)
+        );
+        actor
+            .handle_command(Some(Command::SendMessage {
+                uid: "own-1".to_string(),
+                content: "hello".to_string(),
+                reply_to: None,
+                response: oneshot::channel().0,
+            }))
+            .await
+            .unwrap();
+        assert_eq!(
+            next_wire_frame(&mut peer_read)
+                .await
+                .unwrap()
+                .map(|frame| frame.frame_type),
+            Some(FrameType::Data)
+        );
+
+        // 收到消息后自动回复送达回执，且只含消息标识
+        actor
+            .handle_frame(sealed(
+                &actor,
+                FrameType::Data,
+                2,
+                br#"{"uid":"m-1","content":"hi"}"#,
+            ))
+            .await
+            .unwrap();
+        let ack = next_wire_frame(&mut peer_read)
+            .await
+            .unwrap()
+            .expect("delivered receipt");
+        assert_eq!(ack.frame_type, FrameType::Receipt);
+        let ack_plaintext = outgoing_plaintext(&actor, &ack);
+        assert!(ack_plaintext.contains(r#""delivered""#));
+        assert!(ack_plaintext.contains("m-1"));
+        assert!(!ack_plaintext.contains("hi"));
+
+        // 对端回执：只接受本端发送过的消息标识
+        actor
+            .handle_frame(sealed(
+                &actor,
+                FrameType::Receipt,
+                3,
+                br#"{"kind":"read","uids":["bogus","own-1"]}"#,
+            ))
+            .await
+            .unwrap();
+        // 输入状态：开始输入限频，停止输入始终生效
+        actor
+            .handle_frame(sealed(&actor, FrameType::Typing, 4, br#"{"active":true}"#))
+            .await
+            .unwrap();
+        actor
+            .handle_frame(sealed(&actor, FrameType::Typing, 5, br#"{"active":true}"#))
+            .await
+            .unwrap();
+        actor
+            .handle_frame(sealed(&actor, FrameType::Typing, 6, br#"{"active":false}"#))
+            .await
+            .unwrap();
+
+        let mut kinds = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            // Profile 带来的昵称事件与本测试无关
+            if matches!(event, ConnectionEvent::PeerName { .. }) {
+                continue;
+            }
+            kinds.push(match event {
+                ConnectionEvent::Receipt { uids, kind } => format!("receipt:{kind}:{uids:?}"),
+                ConnectionEvent::Typing { active } => format!("typing:{active}"),
+                ConnectionEvent::Message { uid, .. } => format!("message:{uid}"),
+                other => format!("{other:?}"),
+            });
+        }
+        assert_eq!(
+            kinds,
+            [
+                "message:m-1".to_string(),
+                r#"receipt:read:["own-1"]"#.to_string(),
+                "typing:true".to_string(),
+                "typing:false".to_string(),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn delivered_receipt_is_skipped_when_receipts_are_disabled() {
+        let mut actor = test_actor();
+        let (_peer_write, mut peer_read) = attach_writer_and_peer(&mut actor).await;
+        actor
+            .handle_frame(sealed(
+                &actor,
+                FrameType::Profile,
+                1,
+                br#"{"name":"peer","features":["receipt"]}"#,
+            ))
+            .await
+            .unwrap();
+        actor
+            .handle_command(Some(Command::SetReceiptsEnabled {
+                enabled: false,
+                response: oneshot::channel().0,
+            }))
+            .await
+            .unwrap();
+        actor
+            .handle_frame(sealed(
+                &actor,
+                FrameType::Data,
+                2,
+                br#"{"uid":"m-2","content":"hi"}"#,
+            ))
+            .await
+            .unwrap();
+        assert!(next_wire_frame(&mut peer_read).await.unwrap().is_none());
     }
 
     fn incoming_data(actor: &Actor, counter: u32) -> Frame {
@@ -2367,7 +2781,11 @@ mod tests {
 
         // 上报版本低于 1.9.0：明确不支持，强制发送也被拒绝
         actor
-            .handle_frame(sealed_profile(&actor, 2, br#"{"name":"","appVersion":"1.8.0"}"#))
+            .handle_frame(sealed_profile(
+                &actor,
+                2,
+                br#"{"name":"","appVersion":"1.8.0"}"#,
+            ))
             .await
             .unwrap();
         assert_eq!(recall_flags(&actor), (false, false));

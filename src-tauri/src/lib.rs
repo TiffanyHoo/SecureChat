@@ -37,6 +37,9 @@ pub fn run() {
             commands::recall_message,
             commands::rekey_now,
             commands::send_over,
+            commands::set_receipts_enabled,
+            commands::send_typing,
+            commands::send_receipt,
             updater::check_update,
             updater::install_update,
         ])

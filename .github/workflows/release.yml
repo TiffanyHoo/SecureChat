@@ -155,3 +155,13 @@ jobs:
           releaseDraft: false
           prerelease: false
           includeUpdaterJson: true
+
+      # 安装包校验和随版本一同发布，便于下载后核对完整性（issue #27）
+      - name: Upload checksums
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cd target/release/bundle/nsis
+          sha256sum *.exe > SHA256SUMS.txt
+          gh release upload "v${{ needs.check.outputs.version }}" SHA256SUMS.txt --clobber

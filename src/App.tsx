@@ -41,6 +41,8 @@ export default function App() {
     cancelOver,
     respondOver,
     copyRoomCode,
+    noteTyping,
+    setPrefs,
   } = useSession();
 
   useEffect(() => {
@@ -200,7 +202,8 @@ export default function App() {
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-2">
-          {session.generatedCode && (
+          {/* 房间码只在创建房间、等待对方加入时需要分享；连接中、已连接、OVER 协商和已断开后不再显示（issue #17） */}
+          {session.generatedCode && session.connectionState === 'listening' && (
             <button type="button" className={buttonSecondary} onClick={handleCopyRoomCode}>
               <span className="sr-only">复制房间码</span>
               {/* grid 叠放两段文案，按钮宽度恒等于较宽者，交叉淡变时不产生布局跳动 */}
@@ -290,6 +293,10 @@ export default function App() {
             </button>
           </div>
         )}
+        {/* 输入状态提示（issue #25）：固定高度占位，出现与消失时不引起布局跳动 */}
+        <div className="flex min-h-5 items-center px-1 text-xs text-ink-muted" aria-live="polite">
+          {connected && session.peerTyping && <span>对方正在输入…</span>}
+        </div>
         <div className="flex gap-2">
         <button
           type="button"
@@ -321,7 +328,10 @@ export default function App() {
           name="message"
           rows={1}
           value={input}
-          onChange={(event) => setInput(event.target.value)}
+          onChange={(event) => {
+            setInput(event.target.value);
+            noteTyping(event.target.value);
+          }}
           onKeyDown={(event) => {
             // Esc 取消回复；回应面板打开时焦点在面板内，不会走到这里
             if (event.key === 'Escape' && replyToUid !== null) {
@@ -362,6 +372,34 @@ export default function App() {
         >
           {session.rekeying ? '换钥中…' : '立即换钥'}
         </button>
+        {/* 隐私偏好（issue #25）：消息状态与“正在输入”均可单独关闭 */}
+        <details className="relative">
+          <summary
+            className={`${buttonSecondary} cursor-pointer list-none px-3`}
+            title="设置"
+            aria-label="设置"
+          >
+            设置
+          </summary>
+          <div className="absolute bottom-full right-0 z-10 mb-2 flex w-72 flex-col gap-2 rounded-xl border border-line bg-surface p-3 text-xs text-ink shadow-lg">
+            <label className="flex cursor-pointer items-center justify-between gap-3">
+              <span>显示消息状态（已送达 / 已读）</span>
+              <input
+                type="checkbox"
+                checked={session.receiptsEnabled}
+                onChange={(event) => setPrefs({ receiptsEnabled: event.target.checked })}
+              />
+            </label>
+            <label className="flex cursor-pointer items-center justify-between gap-3">
+              <span>向对方分享“正在输入”状态</span>
+              <input
+                type="checkbox"
+                checked={session.typingEnabled}
+                onChange={(event) => setPrefs({ typingEnabled: event.target.checked })}
+              />
+            </label>
+          </div>
+        </details>
       </footer>
     </motion.main>
   );

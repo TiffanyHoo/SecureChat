@@ -1,9 +1,9 @@
 use securechat_core::attachment::{
-    encode_attachment_chunk, expected_chunk_len, expected_chunks, parse_attachment_chunk,
-    sha256_hex, sniff_image_mime, sanitize_file_name, mime_for_file_name, is_valid_file_mime,
-    validate_attachment_uid, AttachmentAbort, AttachmentAbortReason,
-    AttachmentMeta, ATTACHMENT_CHUNK_SIZE, MAX_ATTACHMENT_CHUNKS, MAX_ATTACHMENT_SIZE,
-    MAX_FILE_CHUNKS, MAX_FILE_SIZE,
+    encode_attachment_chunk, expected_chunk_len, expected_chunks, is_valid_file_mime,
+    mime_for_file_name, parse_attachment_chunk, sanitize_file_name, sha256_hex, sniff_image_mime,
+    validate_attachment_uid, AttachmentAbort, AttachmentAbortReason, AttachmentMeta,
+    ATTACHMENT_CHUNK_SIZE, MAX_ATTACHMENT_CHUNKS, MAX_ATTACHMENT_SIZE, MAX_FILE_CHUNKS,
+    MAX_FILE_SIZE,
 };
 
 fn meta(size: u64) -> AttachmentMeta {
@@ -133,12 +133,12 @@ fn file_names_are_sanitized_for_display_and_mime_is_inferred() {
     assert_eq!(sanitize_file_name("a\u{7f}b.txt"), "ab.txt");
     assert_eq!(sanitize_file_name("..."), "");
     assert_eq!(sanitize_file_name("报告.pdf"), "报告.pdf");
-    assert_eq!(
-        sanitize_file_name(&"长".repeat(300)),
-        "长".repeat(85)
-    );
+    assert_eq!(sanitize_file_name(&"长".repeat(300)), "长".repeat(85));
     assert_eq!(mime_for_file_name("a.PDF"), "application/pdf");
-    assert_eq!(mime_for_file_name("archive.tar.gz"), "application/octet-stream");
+    assert_eq!(
+        mime_for_file_name("archive.tar.gz"),
+        "application/octet-stream"
+    );
     assert!(is_valid_file_mime("application/vnd.ms-excel"));
     assert!(!is_valid_file_mime("application"));
     assert!(!is_valid_file_mime("application/octet-stream; x"));

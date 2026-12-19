@@ -56,6 +56,13 @@ const REACTION_ORDER: ReactionKey[] = ['like', 'heart', 'copythat'];
 const STAMP_DURATION_MS = 1400;
 const HIGHLIGHT_DURATION_MS = 1400;
 const GROUP_WINDOW_MS = 5 * 60 * 1000;
+/** 本端消息状态的展示文案（issue #25） */
+const STATUS_LABEL: Record<NonNullable<ChatMessage['status']>, string> = {
+  sending: '发送中…',
+  sent: '已发送',
+  delivered: '已送达',
+  read: '已读',
+};
 
 /** 回复消息气泡顶部的引用块；被引用的消息本地不存在时给出占位提示 */
 function QuoteBlock({
@@ -531,6 +538,11 @@ export function MessageList({
                       text={message.content}
                     />
                   </div>
+                  {mine && message.status && (
+                    <span className="self-end text-[0.68rem] leading-none text-white/75">
+                      {STATUS_LABEL[message.status]}
+                    </span>
+                  )}
                 </>
               )}
               {message.uid && (

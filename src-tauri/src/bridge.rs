@@ -35,6 +35,10 @@ pub fn spawn(
                     .unwrap_or_else(|error| error.into_inner()) = status;
             }
             let session_ended = matches!(event, ConnectionEvent::Disconnected { .. });
+            // 正在独立窗口中预览的图片被撤回时同步关闭预览
+            if let ConnectionEvent::Recall { uid } = &event {
+                crate::preview::close_if_uid(&app, uid);
+            }
             match &event {
                 ConnectionEvent::Message { from, .. } => desktop::notify_incoming(&app, from),
                 ConnectionEvent::AttachmentStarted {
@@ -128,6 +132,8 @@ fn convert(event: ConnectionEvent, attachments: &AttachmentStore) -> (&'static s
             name,
             supports_file,
             recall_unknown,
+            supports_receipt,
+            supports_typing,
             ..
         } => (
             "peer-name",
@@ -135,8 +141,14 @@ fn convert(event: ConnectionEvent, attachments: &AttachmentStore) -> (&'static s
                 "name": name,
                 "supportsFile": supports_file,
                 "recallUnknown": recall_unknown,
+                "supportsReceipt": supports_receipt,
+                "supportsTyping": supports_typing,
             }),
         ),
+        ConnectionEvent::Receipt { uids, kind } => {
+            ("receipt", json!({ "uids": uids, "kind": kind }))
+        }
+        ConnectionEvent::Typing { active } => ("typing", json!({ "active": active })),
         ConnectionEvent::KeyRotated {
             epoch,
             fingerprint,

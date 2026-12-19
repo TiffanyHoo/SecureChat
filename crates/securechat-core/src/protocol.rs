@@ -24,6 +24,10 @@ pub enum FrameType {
     AttachmentChunk = 12,
     AttachmentAbort = 13,
     Recall = 14,
+    /// 消息回执（送达 / 已读），载荷只含消息标识（issue #25）
+    Receipt = 15,
+    /// 输入状态指示（issue #25）
+    Typing = 16,
 }
 
 impl TryFrom<u8> for FrameType {
@@ -45,6 +49,8 @@ impl TryFrom<u8> for FrameType {
             12 => Ok(Self::AttachmentChunk),
             13 => Ok(Self::AttachmentAbort),
             14 => Ok(Self::Recall),
+            15 => Ok(Self::Receipt),
+            16 => Ok(Self::Typing),
             _ => Err(Error::InvalidFrame(format!("unknown frame type {value}"))),
         }
     }
@@ -194,6 +200,26 @@ pub const FEATURE_FILE: &str = "file";
 /// 需与前端 `FILE_RECALL_ENABLED` 保持一致；能收发文件的对端必然声明了
 /// `file` 与 `recall` 能力，因此文件撤回不会发往不支持撤回的旧版。
 pub const FILE_RECALL_ENABLED: bool = true;
+/// 消息送达 / 已读回执能力（issue #25）；旧版收到帧类型 15 会中止会话
+pub const FEATURE_RECEIPT: &str = "receipt";
+/// 输入状态指示能力（issue #25）；旧版收到帧类型 16 会中止会话
+pub const FEATURE_TYPING: &str = "typing";
+
+/// 回执载荷：只含消息标识与回执类型，不含任何消息正文
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReceiptMessage {
+    /// `delivered`（送达）或 `read`（已读）
+    pub kind: String,
+    pub uids: Vec<String>,
+}
+
+/// 输入状态载荷
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TypingMessage {
+    pub active: bool,
+}
 
 /// 从该版本起支持撤回。1.9.0 已实现撤回但不会声明能力，
 /// 因此未声明能力的对端需结合版本判断，见 `recall_support`。

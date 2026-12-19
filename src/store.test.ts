@@ -65,11 +65,104 @@ describe('sessionReducer', () => {
         peerName: '',
         peerSupportsRecall: true,
         peerRecallUnknown: false,
+        peerSupportsReceipt: false,
+        peerSupportsTyping: false,
         ...payload,
       },
     });
     expect(snapshot.messages).toHaveLength(1);
     expect(snapshot.peerSupportsRecall).toBe(true);
+  });
+
+  const peerSupportsReceipts = (state: SessionState) =>
+    sessionReducer(state, {
+      type: 'event',
+      event: event(2, 'peer-name', {
+        name: '对方',
+        supportsRecall: true,
+        supportsReceipt: true,
+        supportsTyping: true,
+      } as never),
+    });
+
+  const sendOwn = (state: SessionState, uid: string) => {
+    const pending = sessionReducer(state, {
+      type: 'local-message',
+      sender: '我',
+      content: '你好',
+      uid,
+    });
+    return sessionReducer(pending, { type: 'message-sent', uid });
+  };
+
+  it('消息状态按 发送中 → 已发送 → 已送达 → 已读 推进且不回退（issue #25）', () => {
+    let state = peerSupportsReceipts(started());
+    const pending = sessionReducer(state, {
+      type: 'local-message',
+      sender: '我',
+      content: '你好',
+      uid: 'm1',
+    });
+    expect(pending.messages.at(-1)?.status).toBe('sending');
+    state = sendOwn(state, 'm1');
+    expect(state.messages.at(-1)?.status).toBe('sent');
+
+    state = sessionReducer(state, {
+      type: 'event',
+      event: event(3, 'receipt', { kind: 'read', uids: ['m1'] } as never),
+    });
+    expect(state.messages.at(-1)?.status).toBe('read');
+    // 迟到的送达回执不能把已读改回已送达
+    state = sessionReducer(state, {
+      type: 'event',
+      event: event(4, 'receipt', { kind: 'delivered', uids: ['m1'] } as never),
+    });
+    expect(state.messages.at(-1)?.status).toBe('read');
+  });
+
+  it('对端不支持回执或本端关闭回执时不展示消息状态（issue #25）', () => {
+    const unsupported = sendOwn(started(), 'm1');
+    expect(unsupported.messages.at(-1)?.status).toBeUndefined();
+
+    const disabled = sendOwn(
+      sessionReducer(peerSupportsReceipts(started()), { type: 'prefs', prefs: { receiptsEnabled: false } }),
+      'm1',
+    );
+    expect(disabled.receiptsEnabled).toBe(false);
+    expect(disabled.messages.at(-1)?.status).toBeUndefined();
+    expect(JSON.parse(window.localStorage.getItem('schat-prefs') ?? '{}')).toEqual({
+      receiptsEnabled: false,
+      typingEnabled: true,
+    });
+  });
+
+  it('收到对端消息清除输入提示，回执已读后移出待读列表（issue #25）', () => {
+    let state = peerSupportsReceipts(started());
+    state = sessionReducer(state, { type: 'event', event: event(3, 'typing', { active: true } as never) });
+    expect(state.peerTyping).toBe(true);
+    state = sessionReducer(state, {
+      type: 'event',
+      event: event(4, 'message', {
+        uid: 'r1',
+        sender: '对方',
+        content: '来了',
+        sentAtUnixMs: 1,
+      } as never),
+    });
+    expect(state.peerTyping).toBe(false);
+    expect(state.unreadPeerUids).toEqual(['r1']);
+
+    state = sessionReducer(state, { type: 'read-sent', uids: ['r1'] });
+    expect(state.unreadPeerUids).toEqual([]);
+
+    // 断开后输入提示与待读列表必须清空
+    state = sessionReducer(state, { type: 'event', event: event(5, 'typing', { active: true } as never) });
+    state = sessionReducer(state, {
+      type: 'event',
+      event: event(6, 'disconnected', { reason: '对端断开' } as never),
+    });
+    expect(state.peerTyping).toBe(false);
+    expect(state.unreadPeerUids).toEqual([]);
   });
 
   it('密钥轮换与发起 OVER 不再插入冗余系统消息', () => {

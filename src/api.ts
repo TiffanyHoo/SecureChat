@@ -68,6 +68,15 @@ export const rekeyNow = (sessionId: number) =>
   invoke<void>('rekey_now', { sessionId });
 export const sendOver = (sessionId: number, kind: OverKind) =>
   invoke<void>('send_over', { sessionId, kind });
+/** 通知对端本端输入状态，issue #25 */
+export const sendTyping = (sessionId: number, active: boolean) =>
+  invoke<void>('send_typing', { sessionId, active });
+/** 发送送达 / 已读回执，载荷只含消息 uid，issue #25 */
+export const sendReceipt = (sessionId: number, kind: 'delivered' | 'read', uids: string[]) =>
+  invoke<void>('send_receipt', { sessionId, kind, uids });
+/** 开关本端回执，issue #25 */
+export const setReceiptsEnabled = (sessionId: number, enabled: boolean) =>
+  invoke<void>('set_receipts_enabled', { sessionId, enabled });
 
 export const onSessionEvent = (handler: (event: SessionEvent) => void) =>
   listen<SessionEvent>('session-event', (event) => handler(event.payload));
