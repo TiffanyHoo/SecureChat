@@ -68,7 +68,7 @@ impl AttachmentStore {
     /// 释放全部暂存内容；图片明文在释放前覆写（issue #26）
     pub fn clear(&self) {
         let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
-        for (_, attachment) in inner.map.iter_mut() {
+        for attachment in inner.map.values_mut() {
             zeroize_attachment(attachment);
         }
         inner.map.clear();
