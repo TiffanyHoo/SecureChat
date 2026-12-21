@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   autoUpdate,
@@ -381,9 +381,17 @@ export function MessageList({
     : null;
   const overRequest = messages.find((message) => message.kind === 'over-card');
 
+  // 自动贴底用瞬时滚动：平滑滚动会在途中触发 scroll 事件，被误判为“翻阅历史”而停止跟随
+  const pinToBottom = useCallback(() => {
+    const list = listRef.current;
+    if (!list) return;
+    list.style.scrollBehavior = 'auto';
+    list.scrollTop = list.scrollHeight;
+    list.style.scrollBehavior = '';
+  }, []);
+
   // 贴底时跟随新消息；翻阅历史时只累计对方新消息数，不打断滚动（issue #16）
   useEffect(() => {
-    const list = listRef.current;
     const seen = seenMessageIds.current;
     if (messages.length === 0) {
       // 会话结束或切换会清空消息，未读计数一并重置
@@ -402,8 +410,19 @@ export function MessageList({
       const inbound = fresh.filter((message) => message.kind === 'theirs').length;
       if (inbound > 0) setUnseenCount((count) => count + inbound);
     }
-    if (list && stickToBottom.current) list.scrollTop = list.scrollHeight;
-  }, [messages]);
+    if (stickToBottom.current) pinToBottom();
+  }, [messages, pinToBottom]);
+
+  // 底部提示条出现、窗口缩放等导致消息区可视高度变化时，贴底状态继续保持最新消息可见
+  useEffect(() => {
+    const list = listRef.current;
+    if (!list || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      if (stickToBottom.current) pinToBottom();
+    });
+    observer.observe(list);
+    return () => observer.disconnect();
+  }, [pinToBottom]);
 
   useEffect(() => {
     const current = new Map<string, boolean>();
@@ -447,8 +466,7 @@ export function MessageList({
   };
 
   const followBottom = () => {
-    const list = listRef.current;
-    if (list && stickToBottom.current) list.scrollTop = list.scrollHeight;
+    if (stickToBottom.current) pinToBottom();
   };
 
   // 点击「N 条新消息」：平滑滚回最新并清零（滚动过渡由容器 scroll-behavior 负责）

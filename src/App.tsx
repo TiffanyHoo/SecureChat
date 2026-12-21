@@ -34,6 +34,7 @@ export default function App() {
     sendAttachment,
     saveFile,
     cancelImage,
+    openImagePreview,
     sendReaction,
     requestOver,
     cancelOver,
@@ -279,6 +280,7 @@ export default function App() {
         onRecallConfirm={() => void recallMessage(session.recallConfirmUid ?? '', true)}
         onRecallCancel={cancelRecallConfirm}
         onCancelImage={(uid) => void cancelImage(uid)}
+        onOpenImage={(url, uid) => void openImagePreview(url, uid)}
         onSaveFile={(uid, name) => void saveFile(uid, name)}
         onReply={(uid) => {
           setReplyToUid(uid);

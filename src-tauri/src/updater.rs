@@ -42,6 +42,33 @@ fn emit(app: &AppHandle, status: UpdateStatus) {
     let _ = app.emit("update-status", status);
 }
 
+/// 识别网络类错误，追加代理设置提示，避免用户面对原始错误串不知所措。
+fn friendly_error(message: impl Into<String>) -> String {
+    let message = message.into();
+    let lower = message.to_lowercase();
+    let network_error = [
+        "error sending request",
+        "connection refused",
+        "connection reset",
+        "connection aborted",
+        "timed out",
+        "timeout",
+        "dns error",
+        "temporary failure in name resolution",
+        "failed to lookup",
+        "unreachable",
+        "certificate",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle));
+
+    if network_error {
+        format!("{message}\n\n无法连接更新服务器（GitHub），请检查网络或代理设置后重试。")
+    } else {
+        message
+    }
+}
+
 /// 启动后延迟静默检查一次；开发态不检查，避免用未发布版本干扰。
 pub fn spawn_startup_check(app: AppHandle) {
     if cfg!(debug_assertions) {
@@ -91,7 +118,7 @@ async fn check(app: &AppHandle, manual: bool) {
         }
         Err(message) => {
             if manual {
-                emit(app, UpdateStatus::with_message("error", message));
+                emit(app, UpdateStatus::with_message("error", friendly_error(message)));
             }
         }
     }
@@ -106,6 +133,7 @@ pub async fn install_update(app: AppHandle) -> Result<(), String> {
         Ok(()) => Ok(()),
         Err(message) => {
             INSTALLING.store(false, Ordering::SeqCst);
+            let message = friendly_error(message);
             emit(&app, UpdateStatus::with_message("error", message.clone()));
             Err(message)
         }
