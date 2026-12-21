@@ -118,7 +118,10 @@ async fn check(app: &AppHandle, manual: bool) {
         }
         Err(message) => {
             if manual {
-                emit(app, UpdateStatus::with_message("error", friendly_error(message)));
+                emit(
+                    app,
+                    UpdateStatus::with_message("error", friendly_error(message)),
+                );
             }
         }
     }
