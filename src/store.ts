@@ -358,9 +358,20 @@ const applyEvent = (state: SessionState, event: SessionEvent): SessionState => {
       };
     }
     case 'receipt': {
-      // 只向前推进状态：已读不被之后的送达回执覆盖
-      const rank: Record<MessageStatus, number> = { sending: 0, sent: 1, delivered: 2, read: 3 };
-      const next = event.payload.kind === 'read' ? 'read' : 'delivered';
+      // 只向前推进状态：解读中、已读不被之后的送达回执覆盖
+      const rank: Record<MessageStatus, number> = {
+        sending: 0,
+        sent: 1,
+        delivered: 2,
+        reading: 3,
+        read: 4,
+      };
+      const next: MessageStatus =
+        event.payload.kind === 'read'
+          ? 'read'
+          : event.payload.kind === 'reading'
+            ? 'reading'
+            : 'delivered';
       const uids = new Set(event.payload.uids);
       return {
         ...current,
@@ -724,7 +735,7 @@ export function sessionReducer(state: SessionState, action: SessionAction): Sess
           status: '通话已结束（OVER）',
           messages: withoutOverCards(state.messages),
         },
-        `OVER & OUT · ${action.reason}，通话结束，回见！`,
+        '通话已结束，回见！',
       );
     case 'over-complete':
       return { ...state, messages: [], generatedCode: '' };
@@ -770,16 +781,11 @@ export function sessionReducer(state: SessionState, action: SessionAction): Sess
         typingEnabled: state.typingEnabled,
         ...action.prefs,
       });
-      // 关闭回执后不再展示状态，也不再为已收到的消息补发已读
-      const messages = prefs.receiptsEnabled
-        ? state.messages
-        : state.messages.map((message) =>
-            message.status ? { ...message, status: undefined } : message,
-          );
+      // 关闭后只是不展示状态（由界面隐藏），消息上的状态继续保留，重新打开时可回显；
+      // 但不再为已收到的消息补发已读
       return {
         ...state,
         ...prefs,
-        messages,
         unreadPeerUids: prefs.receiptsEnabled ? state.unreadPeerUids : [],
       };
     }

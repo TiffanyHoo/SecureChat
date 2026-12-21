@@ -26,11 +26,17 @@ interface MessageListProps {
   messages: ChatMessage[];
   onRespondOver: (accept: boolean) => void;
   onToggleReaction: (uid: string, reaction: ReactionKey) => void;
+  /** 鼠标移到对端消息上时通知上层，用于回执“解读中 / 已读” */
+  onReading?: (uid: string) => void;
+  /** 鼠标移开对端消息时通知上层，用于判断是否看完并回执“已读” */
+  onReadingEnd?: (uid: string) => void;
   onCancelImage?: (uid: string) => void;
   onReply?: (uid: string) => void;
   onRecall?: (uid: string) => void;
   /** 对端是否可撤回（已确认支持，或能力未知需确认后强制发送）；否则撤回入口置灰 */
   canRecall?: boolean;
+  /** 是否展示本端消息的状态图标（“分享消息状态”开关） */
+  showStatus?: boolean;
   /** 等待用户确认是否强制撤回的消息；非空时显示撤回确认条 */
   recallConfirmUid?: string | null;
   onRecallConfirm?: () => void;
@@ -56,13 +62,85 @@ const REACTION_ORDER: ReactionKey[] = ['like', 'heart', 'copythat'];
 const STAMP_DURATION_MS = 1400;
 const HIGHLIGHT_DURATION_MS = 1400;
 const GROUP_WINDOW_MS = 5 * 60 * 1000;
-/** 本端消息状态的展示文案（issue #25） */
+/** 本端消息状态的展示文案（issue #25），状态本身用对勾图标表示 */
 const STATUS_LABEL: Record<NonNullable<ChatMessage['status']>, string> = {
   sending: '发送中…',
   sent: '已发送',
   delivered: '已送达',
+  reading: '对方正在解读',
   read: '已读',
 };
+
+/** 单个对勾；`double` 时叠加第二个对勾，组成“✓✓” */
+function CheckMarks({ double, className }: { double?: boolean; className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 20 12"
+      aria-hidden
+      className={`h-3 w-5 fill-none stroke-current stroke-[1.8] stroke-linecap-round stroke-linejoin-round ${className ?? ''}`}
+    >
+      <path d="M1 6.5 4.5 10 11 2" />
+      {double && <path d="M8 6.5 11.5 10 18 2" />}
+    </svg>
+  );
+}
+
+/** 发送时钟图标 */
+function SendingClock() {
+  return (
+    <svg viewBox="0 0 12 12" aria-hidden className="h-3 w-3 fill-none stroke-current stroke-[1.5]">
+      <circle cx="6" cy="6" r="5" />
+      <path d="M6 3.2V6l1.8 1.2" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+/**
+ * 消息状态图标（参考 WhatsApp）：
+ * 发送中、已发送（对方尚未确认收到）为时钟，已送达（对方尚未查看）为单个白色勾，
+ * 对方解读中为两个蓝色勾，已读为两个绿色勾。
+ */
+function MessageStatusIcon({ status }: { status: NonNullable<ChatMessage['status']> }) {
+  const title = STATUS_LABEL[status];
+  switch (status) {
+    case 'sending':
+    case 'sent':
+      return (
+        <span title={title} aria-label={title} className="text-white/60">
+          <SendingClock />
+        </span>
+      );
+    case 'delivered':
+      return (
+        <span title={title} aria-label={title} className="text-white">
+          <CheckMarks />
+        </span>
+      );
+    case 'reading':
+      return (
+        <span title={title} aria-label={title} className="text-sky-300">
+          {/* 解读中：白色 → 蓝 → 紫 → 粉 → 黄循环渐变并呼吸闪烁，表示对方正在看 */}
+          <motion.span
+            aria-hidden
+            className="inline-flex"
+            animate={{
+              opacity: [1, 0.35, 1],
+              color: ['#ffffff', '#7dd3fc', '#c4b5fd', '#f9a8d4', '#fcd34d', '#ffffff'],
+            }}
+            transition={{ duration: 2.4, repeat: Infinity, ease: 'linear' }}
+          >
+            <CheckMarks double />
+          </motion.span>
+        </span>
+      );
+    case 'read':
+      return (
+        <span title={title} aria-label={title} className="text-emerald-400">
+          <CheckMarks double />
+        </span>
+      );
+  }
+}
 
 /** 回复消息气泡顶部的引用块；被引用的消息本地不存在时给出占位提示 */
 function QuoteBlock({
@@ -267,10 +345,13 @@ export function MessageList({
   messages,
   onRespondOver,
   onToggleReaction,
+  onReading,
+  onReadingEnd,
   onCancelImage,
   onReply,
   onRecall,
   canRecall = true,
+  showStatus = true,
   recallConfirmUid,
   onRecallConfirm,
   onRecallCancel,
@@ -402,6 +483,8 @@ export function MessageList({
           aria-live="polite"
           aria-relevant="additions"
           role="list"
+          // 屏蔽 WebView 自带的右键菜单（另存为 / 复制图片 / 共享等），避免明文外泄，也避免“共享”面板卡住页面
+          onContextMenu={(event) => event.preventDefault()}
           onScroll={(event) => {
             const list = event.currentTarget;
             const nearBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 32;
@@ -465,8 +548,14 @@ export function MessageList({
                 if (element) bubbleRefs.current.set(message.id, element);
                 else bubbleRefs.current.delete(message.id);
               }}
-              onMouseEnter={() => cipherRefs.current.get(message.id)?.decode()}
-              onMouseLeave={() => cipherRefs.current.get(message.id)?.revert()}
+              onMouseEnter={() => {
+                cipherRefs.current.get(message.id)?.decode();
+                if (!mine && message.uid) onReading?.(message.uid);
+              }}
+              onMouseLeave={() => {
+                cipherRefs.current.get(message.id)?.revert();
+                if (!mine && message.uid) onReadingEnd?.(message.uid);
+              }}
               tabIndex={!mine && message.uid ? 0 : undefined}
               role={!mine && message.uid ? 'group' : undefined}
               aria-label={
@@ -538,9 +627,9 @@ export function MessageList({
                       text={message.content}
                     />
                   </div>
-                  {mine && message.status && (
-                    <span className="self-end text-[0.68rem] leading-none text-white/75">
-                      {STATUS_LABEL[message.status]}
+                  {mine && showStatus && message.status && (
+                    <span className="self-end leading-none">
+                      <MessageStatusIcon status={message.status} />
                     </span>
                   )}
                 </>

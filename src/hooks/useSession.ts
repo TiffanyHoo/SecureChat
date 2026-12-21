@@ -27,6 +27,8 @@ const MAX_FILE_BYTES = 200 * 1024 * 1024;
 const TYPING_INTERVAL_MS = 3000;
 /** 对端输入提示无后续帧时的自动消失时间 */
 const PEER_TYPING_TIMEOUT_MS = 5000;
+/** 鼠标在消息上停留多久才算看完一条消息，之后才回执“已读” */
+const READ_DWELL_MS = 2000;
 /** 按图片通道发送的扩展名 */
 const IMAGE_EXTENSION = /\.(png|jpe?g|gif|webp)$/i;
 
@@ -293,14 +295,62 @@ export function useSession() {
     return () => clearTimeout(timer);
   }, [state.peerTyping, dispatch]);
 
-  // 已读回执：窗口可见且获得焦点时，把尚未回执的对端消息标记为已读
+  // 解读 / 已读回执：鼠标移到对端消息上（开始解读）即回执“解读中”，只要鼠标还停在消息上就一直是“解读中”。
+  // 鼠标移开且累计停留满 READ_DWELL_MS 才回执“已读”；停留不足就移开的，从首次移入时起算满 READ_DWELL_MS 后再回执。
+  // 不再以窗口焦点判定已读，避免后台积累的消息在窗口恢复时被一次性标为已读。
+  const readingTimers = useRef(new Map<string, { timer: number; startedAt: number }>());
   useEffect(() => {
-    const uids = state.unreadPeerUids;
-    if (uids.length === 0 || state.sessionId === null) return;
-    if (document.visibilityState !== 'visible' || !document.hasFocus()) return;
-    dispatch({ type: 'read-sent', uids });
-    api.sendReceipt(state.sessionId, 'read', uids).catch(() => undefined);
-  }, [state.unreadPeerUids, state.sessionId, dispatch]);
+    const timers = readingTimers.current;
+    return () => {
+      timers.forEach((entry) => window.clearTimeout(entry.timer));
+      timers.clear();
+    };
+  }, []);
+  const stopReading = useCallback(
+    (uid: string) => {
+      const entry = readingTimers.current.get(uid);
+      if (!entry) return;
+      const sessionId = stateRef.current.sessionId;
+      if (sessionId === null) {
+        readingTimers.current.delete(uid);
+        return;
+      }
+      const remaining = READ_DWELL_MS - (Date.now() - entry.startedAt);
+      if (remaining > 0) {
+        window.clearTimeout(entry.timer);
+        entry.timer = window.setTimeout(() => stopReading(uid), remaining);
+        return;
+      }
+      readingTimers.current.delete(uid);
+      dispatch({ type: 'read-sent', uids: [uid] });
+      api.sendReceipt(sessionId, 'read', [uid]).catch(() => undefined);
+    },
+    [dispatch],
+  );
+  const markReading = useCallback(
+    (uid: string) => {
+      if (stateRef.current.sessionId === null || !stateRef.current.unreadPeerUids.includes(uid)) return;
+      const sessionId = stateRef.current.sessionId;
+      const existing = readingTimers.current.get(uid);
+      if (existing) {
+        // 鼠标又回到了消息上：取消上一轮“停留不足”的补发计时，继续保持“解读中”
+        window.clearTimeout(existing.timer);
+        existing.timer = 0;
+        return;
+      }
+      api.sendReceipt(sessionId, 'reading', [uid]).catch(() => undefined);
+      readingTimers.current.set(uid, { timer: 0, startedAt: Date.now() });
+    },
+    [dispatch],
+  );
+  // 窗口失焦时鼠标实际已不在消息上（如切换到其他窗口），按移开处理
+  useEffect(() => {
+    const stopAll = () => {
+      Array.from(readingTimers.current.keys()).forEach((uid) => stopReading(uid));
+    };
+    window.addEventListener('blur', stopAll);
+    return () => window.removeEventListener('blur', stopAll);
+  }, [stopReading]);
 
   // 回执开关同步到 Rust 侧：会话建立或偏好变化后立即生效
   useEffect(() => {
@@ -652,6 +702,8 @@ export function useSession() {
     cancelOver,
     respondOver,
     copyRoomCode,
+    markReading,
+    stopReading,
     noteTyping,
     stopTyping,
     setPrefs,

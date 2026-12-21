@@ -165,11 +165,30 @@ pub fn show_main_window(app: &AppHandle) {
     reset_notifications(app);
 }
 
+/// 主窗口是否为系统的前台窗口；无法判断时按“在前台”处理，宁可少弹通知
+fn is_foreground(window: &tauri::WebviewWindow) -> bool {
+    let focused = window.is_focused().unwrap_or(true);
+    #[cfg(windows)]
+    {
+        if focused {
+            return true;
+        }
+        use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+        match window.hwnd() {
+            Ok(hwnd) => unsafe { std::ptr::eq(GetForegroundWindow(), hwnd.0) },
+            Err(_) => true,
+        }
+    }
+    #[cfg(not(windows))]
+    focused
+}
+
 pub fn notify_incoming(app: &AppHandle, sender: &str) {
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
-    if window.is_focused().unwrap_or(true) {
+    // WebView2 取得键盘焦点时 `is_focused()` 可能误报为未聚焦，以系统前台窗口为准判断窗口是否在最前
+    if is_foreground(&window) {
         reset_notifications(app);
         return;
     }

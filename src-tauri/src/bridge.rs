@@ -130,6 +130,7 @@ fn convert(event: ConnectionEvent, attachments: &AttachmentStore) -> (&'static s
         ),
         ConnectionEvent::PeerName {
             name,
+            supports_recall,
             supports_file,
             recall_unknown,
             supports_receipt,
@@ -139,6 +140,7 @@ fn convert(event: ConnectionEvent, attachments: &AttachmentStore) -> (&'static s
             "peer-name",
             json!({
                 "name": name,
+                "supportsRecall": supports_recall,
                 "supportsFile": supports_file,
                 "recallUnknown": recall_unknown,
                 "supportsReceipt": supports_receipt,
@@ -305,6 +307,24 @@ mod tests {
         );
         assert_eq!(kind, "over");
         assert_eq!(payload, json!({"kind": "request"}));
+    }
+
+    #[test]
+    fn peer_name_event_forwards_recall_support() {
+        let (kind, payload) = convert(
+            ConnectionEvent::PeerName {
+                name: "peer".into(),
+                supports_recall: true,
+                recall_unknown: false,
+                supports_file: true,
+                supports_receipt: true,
+                supports_typing: true,
+            },
+            &store(),
+        );
+        assert_eq!(kind, "peer-name");
+        assert_eq!(payload["supportsRecall"], json!(true));
+        assert_eq!(payload["recallUnknown"], json!(false));
     }
 
     #[test]

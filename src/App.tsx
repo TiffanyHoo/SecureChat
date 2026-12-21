@@ -6,7 +6,7 @@ import { NameSetup, loadDisplayName, saveDisplayName } from './components/NameSe
 import { useSession } from './hooks/useSession';
 import { buttonOver, buttonPrimary, buttonSecondary, buttonText } from './ui/ui';
 import { breathPulse, springEnter, springPop, statusRipple } from './ui/motion';
-import { formatCountdown, isConnected, isBusy, quoteSummary } from './store';
+import { isConnected, isBusy, quoteSummary } from './store';
 
 const MESSAGE_MAX_LINES = 3;
 
@@ -22,7 +22,6 @@ export default function App() {
   // 引用回复（issue #13）：仅保存被回复消息的 uid，展示内容从消息列表实时解析
   const [replyToUid, setReplyToUid] = useState<string | null>(null);
   const [copiedFlash, setCopiedFlash] = useState(false);
-  const [now, setNow] = useState(Date.now());
   const {
     state: session,
     createRoom,
@@ -36,19 +35,15 @@ export default function App() {
     saveFile,
     cancelImage,
     sendReaction,
-    rekeyNow,
     requestOver,
     cancelOver,
     respondOver,
     copyRoomCode,
+    markReading,
+    stopReading,
     noteTyping,
     setPrefs,
   } = useSession();
-
-  useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, []);
 
   const connected = isConnected(session);
   const busy = isBusy(session);
@@ -200,8 +195,39 @@ export default function App() {
           <p className="m-0 truncate text-sm font-semibold leading-tight" aria-label="当前通话对象">
             {headerTitle}
           </p>
+          {/* 输入状态提示（issue #25）：显示在对方名字右侧，不占用消息区高度 */}
+          {connected && session.peerTyping && (
+            <span
+              className="shrink-0 text-xs text-ink-muted"
+              aria-live="polite"
+            >
+              输入中…
+            </span>
+          )}
         </div>
         <div className="flex shrink-0 items-center gap-2">
+          {/* 隐私偏好（issue #25）：一个开关同时控制消息状态展示与“正在输入”分享；放在顶栏，向下展开 */}
+          <details className="relative">
+            <summary
+              className={`${buttonSecondary} cursor-pointer list-none px-3`}
+              title="设置"
+              aria-label="设置"
+            >
+              设置
+            </summary>
+            <div className="absolute top-full right-0 z-10 mt-2 flex w-72 flex-col gap-2 rounded-xl border border-line bg-surface p-3 text-xs text-ink shadow-lg">
+              <label className="flex cursor-pointer items-center justify-between gap-3">
+                <span>分享消息状态</span>
+                <input
+                  type="checkbox"
+                  checked={session.receiptsEnabled}
+                  onChange={(event) =>
+                    setPrefs({ receiptsEnabled: event.target.checked, typingEnabled: event.target.checked })
+                  }
+                />
+              </label>
+            </div>
+          </details>
           {/* 房间码只在创建房间、等待对方加入时需要分享；连接中、已连接、OVER 协商和已断开后不再显示（issue #17） */}
           {session.generatedCode && session.connectionState === 'listening' && (
             <button type="button" className={buttonSecondary} onClick={handleCopyRoomCode}>
@@ -232,16 +258,6 @@ export default function App() {
               OVER
             </button>
           )}
-          {session.overPhase === 'waiting' && !session.overEnding && (
-            <div className="flex items-center gap-1.5 text-sm" role="status">
-              <motion.span animate={{ opacity: [1, 0.35, 1] }} transition={breathPulse}>
-                OVER 已发出…
-              </motion.span>
-              <button type="button" className={buttonText} onClick={() => void cancelOver()}>
-                撤回
-              </button>
-            </div>
-          )}
           {busy && (
             <button type="button" className={buttonSecondary} onClick={() => void disconnect()}>
               取消等待
@@ -254,8 +270,11 @@ export default function App() {
         messages={session.messages}
         onRespondOver={(accept) => void respondOver(accept)}
         onToggleReaction={(uid, reaction) => void sendReaction(uid, reaction)}
+        onReading={markReading}
+        onReadingEnd={stopReading}
         onRecall={(uid) => void recallMessage(uid)}
         canRecall={session.peerSupportsRecall || session.peerRecallUnknown}
+        showStatus={session.receiptsEnabled}
         recallConfirmUid={session.recallConfirmUid}
         onRecallConfirm={() => void recallMessage(session.recallConfirmUid ?? '', true)}
         onRecallCancel={cancelRecallConfirm}
@@ -266,6 +285,27 @@ export default function App() {
           messageInputRef.current?.focus();
         }}
       />
+
+      {/* OVER 等待对方回应：样式与对方的 OVER 确认条一致，固定在输入栏上方闪烁提示 */}
+      {session.overPhase === 'waiting' && !session.overEnding && (
+        <section
+          aria-label="OVER 等待对方回应"
+          aria-live="polite"
+          className="z-30 flex shrink-0 items-center justify-center gap-3 border-t border-over/40 bg-surface px-3 py-3 shadow-[0_-8px_24px_rgba(15,23,42,0.12)]"
+        >
+          <motion.span
+            role="status"
+            className="text-sm font-semibold text-over"
+            animate={{ opacity: [1, 0.35, 1] }}
+            transition={breathPulse}
+          >
+            OVER 已发出…
+          </motion.span>
+          <button type="button" className={buttonSecondary} onClick={() => void cancelOver()}>
+            撤回
+          </button>
+        </section>
+      )}
 
       <form
         className="flex flex-col gap-2 border-t border-line bg-surface px-3 py-2.5"
@@ -293,10 +333,6 @@ export default function App() {
             </button>
           </div>
         )}
-        {/* 输入状态提示（issue #25）：固定高度占位，出现与消失时不引起布局跳动 */}
-        <div className="flex min-h-5 items-center px-1 text-xs text-ink-muted" aria-live="polite">
-          {connected && session.peerTyping && <span>对方正在输入…</span>}
-        </div>
         <div className="flex gap-2">
         <button
           type="button"
@@ -357,50 +393,6 @@ export default function App() {
         </button>
         </div>
       </form>
-
-      <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-line bg-surface-muted px-4 py-2 text-xs text-ink-muted">
-        <span className="min-w-0 [overflow-wrap:anywhere]">
-          {connected
-            ? `加密纪元 ${session.epoch} · 密钥指纹 ${session.fingerprint} · ${formatCountdown(session.nextRotationUnixMs, now)} 后自动换钥`
-            : '正在建立安全会话…'}
-        </span>
-        <button
-          type="button"
-          className="inline-flex cursor-pointer items-center justify-center whitespace-nowrap rounded-lg border border-line bg-surface px-3 py-1.5 text-xs font-medium text-ink shadow-sm transition hover:bg-surface-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus disabled:pointer-events-none disabled:opacity-50"
-          disabled={!connected || session.rekeying}
-          onClick={() => void rekeyNow()}
-        >
-          {session.rekeying ? '换钥中…' : '立即换钥'}
-        </button>
-        {/* 隐私偏好（issue #25）：消息状态与“正在输入”均可单独关闭 */}
-        <details className="relative">
-          <summary
-            className={`${buttonSecondary} cursor-pointer list-none px-3`}
-            title="设置"
-            aria-label="设置"
-          >
-            设置
-          </summary>
-          <div className="absolute bottom-full right-0 z-10 mb-2 flex w-72 flex-col gap-2 rounded-xl border border-line bg-surface p-3 text-xs text-ink shadow-lg">
-            <label className="flex cursor-pointer items-center justify-between gap-3">
-              <span>显示消息状态（已送达 / 已读）</span>
-              <input
-                type="checkbox"
-                checked={session.receiptsEnabled}
-                onChange={(event) => setPrefs({ receiptsEnabled: event.target.checked })}
-              />
-            </label>
-            <label className="flex cursor-pointer items-center justify-between gap-3">
-              <span>向对方分享“正在输入”状态</span>
-              <input
-                type="checkbox"
-                checked={session.typingEnabled}
-                onChange={(event) => setPrefs({ typingEnabled: event.target.checked })}
-              />
-            </label>
-          </div>
-        </details>
-      </footer>
     </motion.main>
   );
 }

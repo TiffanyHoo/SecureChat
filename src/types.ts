@@ -83,11 +83,11 @@ export interface KeyPayload {
 }
 
 /** 本端文本消息的状态（issue #25）；对端不支持回执或本端关闭回执时不展示 */
-export type MessageStatus = 'sending' | 'sent' | 'delivered' | 'read';
+export type MessageStatus = 'sending' | 'sent' | 'delivered' | 'reading' | 'read';
 
 export interface ReceiptPayload {
-  /** `delivered`（已送达）或 `read`（已读） */
-  kind: 'delivered' | 'read';
+  /** `delivered`（已送达）、`reading`（对方正在解读）或 `read`（已读） */
+  kind: 'delivered' | 'reading' | 'read';
   /** 本端发送过的消息 uid；其它标识由 Rust 侧过滤 */
   uids: string[];
 }

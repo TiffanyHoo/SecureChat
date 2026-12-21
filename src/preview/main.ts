@@ -166,6 +166,9 @@ toolbar.addEventListener('click', (event) => {
   }
 });
 
+// 预览窗口同样屏蔽 WebView 自带的右键菜单（另存为 / 复制图片 / 共享等）
+window.addEventListener('contextmenu', (event) => event.preventDefault());
+
 window.addEventListener('keydown', (event) => {
   switch (event.key) {
     case 'Escape':

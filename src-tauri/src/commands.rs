@@ -601,7 +601,8 @@ pub async fn send_receipt(
     kind: String,
     uids: Vec<String>,
 ) -> Result<(), String> {
-    if !matches!(kind.as_str(), "delivered" | "read") {
+    // `reading` 表示对端正在解读（鼠标停在消息上），`read` 表示已读
+    if !matches!(kind.as_str(), "delivered" | "reading" | "read") {
         return Err("无效的回执类型".into());
     }
     if uids.is_empty() || uids.iter().any(|uid| uid.trim().is_empty()) {

@@ -120,6 +120,26 @@ describe('sessionReducer', () => {
     expect(state.messages.at(-1)?.status).toBe('read');
   });
 
+  it('对方解读中回执把状态推进到解读中，之后的已读再推进到已读（issue #25）', () => {
+    let state = sendOwn(peerSupportsReceipts(started()), 'm1');
+    state = sessionReducer(state, {
+      type: 'event',
+      event: event(3, 'receipt', { kind: 'reading', uids: ['m1'] } as never),
+    });
+    expect(state.messages.at(-1)?.status).toBe('reading');
+    // 解读中之后收到迟到的送达回执，不回退
+    state = sessionReducer(state, {
+      type: 'event',
+      event: event(4, 'receipt', { kind: 'delivered', uids: ['m1'] } as never),
+    });
+    expect(state.messages.at(-1)?.status).toBe('reading');
+    state = sessionReducer(state, {
+      type: 'event',
+      event: event(5, 'receipt', { kind: 'read', uids: ['m1'] } as never),
+    });
+    expect(state.messages.at(-1)?.status).toBe('read');
+  });
+
   it('对端不支持回执或本端关闭回执时不展示消息状态（issue #25）', () => {
     const unsupported = sendOwn(started(), 'm1');
     expect(unsupported.messages.at(-1)?.status).toBeUndefined();
@@ -134,6 +154,19 @@ describe('sessionReducer', () => {
       receiptsEnabled: false,
       typingEnabled: true,
     });
+  });
+
+  it('关闭再打开“分享消息状态”后，已有消息的状态仍然保留（issue #25）', () => {
+    let state = sendOwn(peerSupportsReceipts(started()), 'm1');
+    state = sessionReducer(state, { type: 'prefs', prefs: { receiptsEnabled: false, typingEnabled: false } });
+    expect(state.messages.at(-1)?.status).toBe('sent');
+    // 关闭期间对端发来的回执照常记录
+    state = sessionReducer(state, {
+      type: 'event',
+      event: event(3, 'receipt', { kind: 'read', uids: ['m1'] } as never),
+    });
+    state = sessionReducer(state, { type: 'prefs', prefs: { receiptsEnabled: true, typingEnabled: true } });
+    expect(state.messages.at(-1)?.status).toBe('read');
   });
 
   it('收到对端消息清除输入提示，回执已读后移出待读列表（issue #25）', () => {
@@ -355,7 +388,7 @@ describe('sessionReducer', () => {
     expect(finished.overPhase).toBe('idle');
     expect(finished.overEnding).toBe(true);
     expect(finished.messages.some((message) => message.kind === 'over-card')).toBe(false);
-    expect(finished.messages.at(-1)?.content).toContain('通话结束');
+    expect(finished.messages.at(-1)?.content).toBe('通话已结束，回见！');
   });
 
   it('图片消息从发送进度到完成', () => {
