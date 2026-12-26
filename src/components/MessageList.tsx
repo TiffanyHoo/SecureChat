@@ -24,6 +24,8 @@ import { ImageMessage } from './ImageMessage';
 
 interface MessageListProps {
   messages: ChatMessage[];
+  /** 正在播发送飞行动画的消息 id：暂不展示并跳过入场动画，落地后由上层恢复 */
+  hiddenMessageId?: string | null;
   onRespondOver: (accept: boolean) => void;
   onToggleReaction: (uid: string, reaction: ReactionKey) => void;
   /** 鼠标移到对端消息上时通知上层，用于回执“解读中 / 已读” */
@@ -343,6 +345,7 @@ function ReactionChips({ message, mine }: { message: ChatMessage; mine: boolean 
 
 export function MessageList({
   messages,
+  hiddenMessageId,
   onRespondOver,
   onToggleReaction,
   onReading,
@@ -492,7 +495,7 @@ export function MessageList({
 
   return (
     <>
-      <div className="relative flex min-h-0 flex-col">
+      <div className="chat-backdrop relative flex min-h-0 flex-col">
         <div className="relative flex min-h-0 flex-1 flex-col">
         <ol
           ref={listRef}
@@ -545,15 +548,22 @@ export function MessageList({
           ? messages.find((entry) => entry.uid === message.replyTo)
           : undefined;
         const highlighted = message.id === highlightedId;
+        const hiddenForTransfer = message.id === hiddenMessageId;
         return (
           <motion.li
             key={message.id}
-            initial={{ opacity: 0, y: -14, x: mine ? 10 : -10, scale: 0.95 }}
+            initial={
+              hiddenForTransfer
+                ? false
+                : { opacity: 0, y: -14, x: mine ? 10 : -10, scale: 0.95 }
+            }
             animate={{ opacity: 1, y: 0, x: 0, scale: 1 }}
             transition={springEnter}
             className={`group relative flex w-full flex-col ${
               isGroupStart ? 'mt-4' : 'mt-1.5'
-            } ${mine ? 'items-end' : 'items-start'} first:mt-0`}
+            } ${mine ? 'items-end' : 'items-start'} first:mt-0 ${
+              hiddenForTransfer ? 'invisible' : ''
+            }`}
           >
             {isGroupStart && (
               <div className="mx-2 mb-0.5 text-[0.68rem] text-ink-muted">
@@ -562,6 +572,7 @@ export function MessageList({
               </div>
             )}
             <div
+              data-bubble-id={message.id}
               ref={(element) => {
                 if (element) bubbleRefs.current.set(message.id, element);
                 else bubbleRefs.current.delete(message.id);
@@ -636,7 +647,10 @@ export function MessageList({
                   {message.replyTo && (
                     <QuoteBlock target={quoted} mine={mine} onJump={jumpToMessage} />
                   )}
-                  <div className="text-sm leading-relaxed whitespace-pre-wrap select-text [overflow-wrap:anywhere]">
+                  <div
+                    data-message-content
+                    className="text-sm leading-relaxed whitespace-pre-wrap select-text [overflow-wrap:anywhere]"
+                  >
                     <CipherText
                       ref={(handle) => {
                         if (handle) cipherRefs.current.set(message.id, handle);

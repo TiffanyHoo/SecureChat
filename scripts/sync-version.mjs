@@ -17,8 +17,8 @@ const sourceVersion = JSON.parse(read('src-tauri/tauri.conf.json')).version;
 const SLOTS = [
   ['package.json', /("version":\s*")([^"]+)(")/g],
   ['Cargo.toml', /(\[workspace\.package\][^\[]*?version\s*=\s*")([^"]+)(")/g],
-  // 没有 source 行的条目即 workspace 成员
-  ['Cargo.lock', /(\[\[package\]\]\nname = "[^"\n]+"\nversion = ")([^"]+)("\n(?!source ))/g],
+  // 没有 source 行的条目即 workspace 成员（兼容 CRLF 换行）
+  ['Cargo.lock', /(\[\[package\]\]\r?\nname = "[^"\n]+"\r?\nversion = ")([^"]+)("\r?\n(?!source ))/g],
 ];
 
 const results = SLOTS.map(([file, pattern]) => {

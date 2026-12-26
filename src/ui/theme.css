@@ -57,6 +57,31 @@
   --color-focus: var(--sc-focus);
 }
 
+/* 聊天区顶部光晕：柔和的顶光效果，与页面背景呼应（src/components/MessageList.tsx） */
+.chat-backdrop {
+  background:
+    radial-gradient(
+      120% 75% at 50% -10%,
+      rgba(61, 109, 245, 0.1) 0%,
+      rgba(61, 109, 245, 0.04) 38%,
+      rgba(237, 241, 247, 0) 68%
+    ),
+    var(--sc-bg);
+}
+
+@media (prefers-color-scheme: dark) {
+  .chat-backdrop {
+    background:
+      radial-gradient(
+        120% 75% at 50% -10%,
+        rgba(64, 96, 150, 0.34) 0%,
+        rgba(40, 62, 100, 0.14) 38%,
+        rgba(16, 21, 29, 0) 68%
+      ),
+      var(--sc-bg);
+  }
+}
+
 /* 消息输入框滚动条：细窄无箭头，避免滚动条按钮遮挡圆角边框（issue #14） */
 .chat-input {
   scrollbar-width: thin;

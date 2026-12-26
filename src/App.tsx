@@ -1,14 +1,22 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
+import { flushSync } from 'react-dom';
 import { motion } from 'motion/react';
 import { ConnectionPanel, type ConnectionConfig } from './components/ConnectionPanel';
 import { MessageList } from './components/MessageList';
 import { NameSetup, loadDisplayName, saveDisplayName } from './components/NameSetup';
 import { useSession } from './hooks/useSession';
-import { buttonOver, buttonPrimary, buttonSecondary, buttonText } from './ui/ui';
-import { breathPulse, springEnter, springPop, statusRipple } from './ui/motion';
+import { buttonSecondary, buttonText, headerButtonOver, headerButtonSecondary } from './ui/ui';
+import { breathPulse, sendTransferMotion, springEnter, springPop, statusRipple } from './ui/motion';
+import { playSendTransfer, type SendTransferOrigin } from './ui/sendTransfer';
 import { isConnected, isBusy, quoteSummary } from './store';
 
 const MESSAGE_MAX_LINES = 3;
+
+interface PendingSendTransfer {
+  text: string;
+  knownIds: Set<string>;
+  origin: SendTransferOrigin;
+}
 
 export default function App() {
   const [config, setConfig] = useState<ConnectionConfig>(() => ({
@@ -19,6 +27,8 @@ export default function App() {
   // 首次启动（未设置过名称）时显示设置引导（issue #7）
   const [needsNameSetup, setNeedsNameSetup] = useState(() => !loadDisplayName());
   const [input, setInput] = useState('');
+  // 多行输入时切换为“正文占满上方、按钮沉底两侧”的布局
+  const [multilineInput, setMultilineInput] = useState(false);
   // 引用回复（issue #13）：仅保存被回复消息的 uid，展示内容从消息列表实时解析
   const [replyToUid, setReplyToUid] = useState<string | null>(null);
   const [copiedFlash, setCopiedFlash] = useState(false);
@@ -57,6 +67,22 @@ export default function App() {
     if (replyToUid !== null && !replyTarget) setReplyToUid(null);
   }, [replyToUid, replyTarget]);
   const messageInputRef = useRef<HTMLTextAreaElement>(null);
+  // 发送飞行动画：记录发送瞬间输入框位置，等新消息渲染后飞向真实气泡
+  const pendingTransferRef = useRef<PendingSendTransfer | null>(null);
+  const activeTransferIdRef = useRef<string | null>(null);
+  const cancelTransferRef = useRef<(() => void) | null>(null);
+  const [, setTransferVersion] = useState(0);
+  const pendingTransfer = pendingTransferRef.current;
+  const transferringMessage = pendingTransfer
+    ? [...session.messages]
+        .reverse()
+        .find(
+          (message) =>
+            message.kind === 'mine' &&
+            !pendingTransfer.knownIds.has(message.id) &&
+            message.content === pendingTransfer.text,
+        )
+    : undefined;
   const changeConfig = (field: keyof ConnectionConfig, value: string) => {
     setConfig((current) => ({ ...current, [field]: value }));
     // 面板中修改显示名时同步持久化，保证下次启动使用最新名称
@@ -82,6 +108,20 @@ export default function App() {
     if (!input.trim() || !connected) return;
     const content = input;
     const replyTo = replyTarget?.uid;
+    const originEl = messageInputRef.current;
+    if (originEl) {
+      const originStyle = getComputedStyle(originEl);
+      pendingTransferRef.current = {
+        text: content.trim(),
+        knownIds: new Set(session.messages.map((message) => message.id)),
+        origin: {
+          rect: originEl.getBoundingClientRect(),
+          color: originStyle.color,
+          fontSize: originStyle.fontSize,
+          lineHeight: originStyle.lineHeight,
+        },
+      };
+    }
     setInput('');
     void sendMessage(config.displayName.trim(), content, replyTo).then((ok) => {
       if (ok) setReplyToUid(null);
@@ -93,18 +133,55 @@ export default function App() {
     sendCurrentMessage();
   };
 
-  // 输入框随内容增高，最多三条（issue #14）
-  useEffect(() => {
+  // 输入框随内容增高，最多三条（issue #14）；多行时切换布局并平滑过渡高度
+  useLayoutEffect(() => {
     const element = messageInputRef.current;
     if (!element) return;
+    const style = getComputedStyle(element);
+    const lineHeight = Number.parseFloat(style.lineHeight) || 20;
+
+    // 是否多行：按单行布局下的可用文字宽度测量所需行数（而不是当前布局宽度，避免来回抖动）
+    let nextMultiline = input.includes('\n');
+    const container = element.parentElement;
+    const narrowContentWidth = container ? container.clientWidth - 96 : 0;
+    if (!nextMultiline && input && narrowContentWidth > 0) {
+      const mirror = document.createElement('div');
+      mirror.setAttribute('aria-hidden', 'true');
+      Object.assign(mirror.style, {
+        position: 'absolute',
+        left: '-9999px',
+        top: '0',
+        visibility: 'hidden',
+        pointerEvents: 'none',
+        margin: '0',
+        padding: '0',
+        border: '0',
+        boxSizing: 'content-box',
+        width: `${narrowContentWidth}px`,
+        whiteSpace: 'pre-wrap',
+        wordBreak: 'break-word',
+        overflowWrap: 'anywhere',
+        fontSize: style.fontSize,
+        fontFamily: style.fontFamily,
+        fontWeight: style.fontWeight,
+        fontStyle: style.fontStyle,
+        letterSpacing: style.letterSpacing,
+        lineHeight: style.lineHeight,
+      });
+      mirror.textContent = input;
+      document.body.appendChild(mirror);
+      nextMultiline = mirror.getBoundingClientRect().height > lineHeight * 1.5;
+      mirror.remove();
+    }
+    setMultilineInput((previous) => (previous === nextMultiline ? previous : nextMultiline));
+
     element.style.height = 'auto';
-    const lineHeight = Number.parseFloat(getComputedStyle(element).lineHeight) || 20;
-    // 高度按 border-box 计算：py-2 上下各 8px，加上上下各 1px 边框
-    const maxHeight = lineHeight * MESSAGE_MAX_LINES + 16 + 2;
-    const targetHeight = Math.min(element.scrollHeight + 2, maxHeight);
+    // 高度按 border-box 计算：py-1.5 上下各 6px，输入框无边框
+    const maxHeight = lineHeight * MESSAGE_MAX_LINES + 12;
+    const targetHeight = Math.min(element.scrollHeight, maxHeight);
     element.style.height = `${targetHeight}px`;
-    element.style.overflowY = element.scrollHeight + 2 > maxHeight ? 'auto' : 'hidden';
-  }, [input]);
+    element.style.overflowY = element.scrollHeight > maxHeight ? 'auto' : 'hidden';
+  }, [input, multilineInput]);
 
   // 记录闪烁复位定时器：连点时清理上一次，避免早先的定时器提前关闭闪烁
   const copyFlashTimer = useRef<number | undefined>(undefined);
@@ -136,6 +213,54 @@ export default function App() {
     window.addEventListener('paste', onPaste);
     return () => window.removeEventListener('paste', onPaste);
   }, [connected, sendingImage, config.displayName, sendImage]);
+
+  // 发送飞行动画：新消息渲染后从输入框飞向真实气泡，落位后展示真实气泡并回弹
+  useEffect(() => {
+    if (!transferringMessage) return;
+    if (activeTransferIdRef.current === transferringMessage.id) return;
+    const pending = pendingTransferRef.current;
+    if (!pending) return;
+    activeTransferIdRef.current = transferringMessage.id;
+    const target = Array.from(document.querySelectorAll<HTMLElement>('[data-bubble-id]')).find(
+      (element) => element.dataset.bubbleId === transferringMessage.id,
+    );
+    const finish = (sameFrame: boolean) => {
+      activeTransferIdRef.current = null;
+      cancelTransferRef.current = null;
+      if (pendingTransferRef.current === pending) pendingTransferRef.current = null;
+      const reveal = () => setTransferVersion((version) => version + 1);
+      if (sameFrame) {
+        // 同一帧内同步显示真实气泡并启动回弹：去掉幽灵层终态与真实气泡之间的空隙
+        flushSync(reveal);
+        if (typeof target?.animate === 'function') {
+          target.animate(
+            [
+              { transform: 'scale(1)' },
+              { transform: `scale(${sendTransferMotion.popScale})`, offset: 0.5 },
+              { transform: 'scale(1)' },
+            ],
+            { duration: sendTransferMotion.popDurationMs, easing: 'ease-out' },
+          );
+        }
+      } else {
+        reveal();
+      }
+    };
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (!target || reducedMotion || typeof window.requestAnimationFrame !== 'function') {
+      finish(false);
+      return;
+    }
+    const cancel = playSendTransfer(pending.origin, target, pending.text, () => finish(true));
+    cancelTransferRef.current = cancel;
+    return () => {
+      if (cancelTransferRef.current === cancel) {
+        cancelTransferRef.current = null;
+        activeTransferIdRef.current = null;
+        cancel();
+      }
+    };
+  }, [transferringMessage]);
 
   if (needsNameSetup) {
     return <NameSetup onSave={saveNameFromSetup} />;
@@ -172,7 +297,7 @@ export default function App() {
       }}
     >
       <h1 className="sr-only">SChat</h1>
-      <header className="z-10 flex items-center justify-between gap-3 border-b border-line bg-surface/90 px-4 py-2.5 backdrop-blur">
+      <header className="z-10 flex items-center justify-between gap-3 border-b border-line bg-surface/90 px-4 py-2 backdrop-blur">
         <div className="flex min-w-0 items-center gap-2.5">
           <motion.span
             aria-hidden
@@ -210,7 +335,7 @@ export default function App() {
           {/* 隐私偏好（issue #25）：一个开关同时控制消息状态展示与“正在输入”分享；放在顶栏，向下展开 */}
           <details className="relative">
             <summary
-              className={`${buttonSecondary} cursor-pointer list-none px-3`}
+              className={`${headerButtonSecondary} cursor-pointer list-none`}
               title="设置"
               aria-label="设置"
             >
@@ -231,7 +356,7 @@ export default function App() {
           </details>
           {/* 房间码只在创建房间、等待对方加入时需要分享；连接中、已连接、OVER 协商和已断开后不再显示（issue #17） */}
           {session.generatedCode && session.connectionState === 'listening' && (
-            <button type="button" className={buttonSecondary} onClick={handleCopyRoomCode}>
+            <button type="button" className={headerButtonSecondary} onClick={handleCopyRoomCode}>
               <span className="sr-only">复制房间码</span>
               {/* grid 叠放两段文案，按钮宽度恒等于较宽者，交叉淡变时不产生布局跳动 */}
               <span className="grid">
@@ -255,12 +380,12 @@ export default function App() {
             </button>
           )}
           {connected && session.overPhase === 'idle' && !session.overEnding && (
-            <button type="button" className={buttonOver} onClick={() => void requestOver()}>
+            <button type="button" className={headerButtonOver} onClick={() => void requestOver()}>
               OVER
             </button>
           )}
           {busy && (
-            <button type="button" className={buttonSecondary} onClick={() => void disconnect()}>
+            <button type="button" className={headerButtonSecondary} onClick={() => void disconnect()}>
               取消等待
             </button>
           )}
@@ -269,6 +394,7 @@ export default function App() {
 
       <MessageList
         messages={session.messages}
+        hiddenMessageId={transferringMessage?.id ?? null}
         onRespondOver={(accept) => void respondOver(accept)}
         onToggleReaction={(uid, reaction) => void sendReaction(uid, reaction)}
         onReading={markReading}
@@ -310,7 +436,7 @@ export default function App() {
       )}
 
       <form
-        className="flex flex-col gap-2 border-t border-line bg-surface px-3 py-2.5"
+        className="flex flex-col gap-2 bg-bg px-3 py-2.5"
         onSubmit={submitMessage}
         aria-label="发送消息"
       >
@@ -335,64 +461,83 @@ export default function App() {
             </button>
           </div>
         )}
-        <div className="flex gap-2">
-        <button
-          type="button"
-          className={`${buttonSecondary} px-3`}
-          onClick={() => void sendAttachment(config.displayName.trim())}
-          disabled={!connected || sendingImage}
-          aria-label="发送附件"
-          title={sendingImage ? '传输中…' : '发送附件'}
-        >
-          <svg
-            viewBox="0 0 24 24"
-            aria-hidden="true"
-            className="size-4"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
+        <div className="flex flex-wrap items-end justify-between gap-1 rounded-[20px] bg-surface-muted p-1 ring-1 ring-line transition focus-within:bg-surface focus-within:ring-accent">
+          <button
+            type="button"
+            className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full bg-surface text-ink-muted ring-1 ring-line transition hover:bg-accent-soft hover:text-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus disabled:pointer-events-none disabled:opacity-50 active:scale-[0.96]"
+            onClick={() => void sendAttachment(config.displayName.trim())}
+            disabled={!connected || sendingImage}
+            aria-label="发送附件"
+            title={sendingImage ? '传输中…' : '发送附件'}
           >
-            <path d="M21.44 11.05 12.25 20.24a6 6 0 0 1-8.49-8.49l9.2-9.19a4 4 0 0 1 5.65 5.66l-9.2 9.19a2 2 0 0 1-2.82-2.83l8.49-8.48" />
-          </svg>
-        </button>
-        <label htmlFor="message-input" className="sr-only">
-          消息内容
-        </label>
-        <textarea
-          ref={messageInputRef}
-          id="message-input"
-          name="message"
-          rows={1}
-          value={input}
-          onChange={(event) => {
-            setInput(event.target.value);
-            noteTyping(event.target.value);
-          }}
-          onKeyDown={(event) => {
-            // Esc 取消回复；回应面板打开时焦点在面板内，不会走到这里
-            if (event.key === 'Escape' && replyToUid !== null) {
-              event.preventDefault();
-              setReplyToUid(null);
-              return;
-            }
-            // Shift/Alt+Enter 换行；输入法组词中的回车不发送（issue #14）
-            if (event.key === 'Enter' && !event.shiftKey && !event.altKey) {
-              if (event.nativeEvent.isComposing) return;
-              event.preventDefault();
-              sendCurrentMessage();
-            }
-          }}
-          placeholder="输入消息，回车发送，Shift+Enter 换行"
-          enterKeyHint="send"
-          autoComplete="off"
-          disabled={!connected}
-          className="chat-input min-w-0 flex-1 resize-none rounded-2xl border border-transparent bg-surface-muted px-4 py-2 text-sm leading-5 text-ink transition placeholder:text-ink-muted/70 focus-visible:border-accent focus-visible:bg-surface focus-visible:outline-none disabled:cursor-not-allowed"
-        />
-        <button type="submit" className={buttonPrimary} disabled={!connected || !input.trim()}>
-          发送
-        </button>
+            <svg
+              viewBox="0 0 24 24"
+              aria-hidden="true"
+              className="size-4"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d="M12 5v14M5 12h14" />
+            </svg>
+          </button>
+          <label htmlFor="message-input" className="sr-only">
+            消息内容
+          </label>
+          <textarea
+            ref={messageInputRef}
+            id="message-input"
+            name="message"
+            rows={1}
+            value={input}
+            onChange={(event) => {
+              setInput(event.target.value);
+              noteTyping(event.target.value);
+            }}
+            onKeyDown={(event) => {
+              // Esc 取消回复；回应面板打开时焦点在面板内，不会走到这里
+              if (event.key === 'Escape' && replyToUid !== null) {
+                event.preventDefault();
+                setReplyToUid(null);
+                return;
+              }
+              // Shift/Alt+Enter 换行；输入法组词中的回车不发送（issue #14）
+              if (event.key === 'Enter' && !event.shiftKey && !event.altKey) {
+                if (event.nativeEvent.isComposing) return;
+                event.preventDefault();
+                sendCurrentMessage();
+              }
+            }}
+            placeholder="输入消息，回车发送，Shift+Enter 换行"
+            enterKeyHint="send"
+            autoComplete="off"
+            disabled={!connected}
+            className={`chat-input min-h-8 min-w-0 resize-none bg-transparent px-2 py-1.5 text-sm leading-5 text-ink outline-none transition-[height] duration-200 ease-out placeholder:text-ink-muted/70 motion-reduce:transition-none disabled:cursor-not-allowed ${
+              multilineInput ? 'order-first basis-full' : 'flex-1'
+            }`}
+          />
+          <button
+            type="submit"
+            className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full bg-gradient-to-b from-accent to-accent-strong text-white shadow-sm transition hover:from-accent-strong hover:to-accent-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus disabled:pointer-events-none disabled:opacity-40 active:scale-[0.96]"
+            disabled={!connected || !input.trim()}
+            aria-label="发送"
+            title="发送"
+          >
+            <svg
+              viewBox="0 0 24 24"
+              aria-hidden="true"
+              className="size-4"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d="M12 19V5M5 12l7-7 7 7" />
+            </svg>
+          </button>
         </div>
       </form>
     </motion.main>

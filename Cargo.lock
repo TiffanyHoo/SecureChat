@@ -3917,7 +3917,7 @@ dependencies = [
 
 [[package]]
 name = "securechat"
-version = "1.10.2"
+version = "1.11.0"
 dependencies = [
  "reqwest 0.12.28",
  "securechat-core",
@@ -3936,7 +3936,7 @@ dependencies = [
 
 [[package]]
 name = "securechat-core"
-version = "1.10.2"
+version = "1.11.0"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",

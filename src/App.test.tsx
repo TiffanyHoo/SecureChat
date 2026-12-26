@@ -298,16 +298,16 @@ const stateEvent = (seq: number, state: 'listening' | 'handshaking' | 'establish
     const input = await enterEstablishedChat();
     const textarea = input as HTMLTextAreaElement;
 
-    Object.defineProperty(textarea, 'scrollHeight', { configurable: true, value: 40 });
+    Object.defineProperty(textarea, 'scrollHeight', { configurable: true, value: 32 });
     fireEvent.change(textarea, { target: { value: '一行' } });
-    // 40px 内容 + 上下各 1px 边框
-    expect(textarea.style.height).toBe('42px');
+    // 32px 内容（含上下内边距），输入框无边框
+    expect(textarea.style.height).toBe('32px');
     expect(textarea.style.overflowY).toBe('hidden');
 
     Object.defineProperty(textarea, 'scrollHeight', { configurable: true, value: 200 });
     fireEvent.change(textarea, { target: { value: '多行\n多行\n多行\n多行' } });
-    // 三行上限：行高 20px × 3 + 上下内边距 16px + 上下边框 2px
-    expect(textarea.style.height).toBe('78px');
+    // 三行上限：行高 20px × 3 + 上下内边距 12px
+    expect(textarea.style.height).toBe('72px');
     expect(textarea.style.overflowY).toBe('auto');
   });
 

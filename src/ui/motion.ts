@@ -44,3 +44,14 @@ export const breathPulse: Transition = {
   ease: 'easeInOut',
   repeat: Infinity,
 };
+
+/** 发送消息：气泡从输入框飞入消息列表并落位 */
+export const sendTransferMotion = {
+  durationMs: 420,
+  bezier: [0.22, 1, 0.36, 1],
+  arcY: 24,
+  startScale: 0.9,
+  tilt: 4,
+  popScale: 1.04,
+  popDurationMs: 220,
+} as const;
