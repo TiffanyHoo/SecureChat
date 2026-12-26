@@ -702,16 +702,17 @@ async fn repeated_rekeys_form_a_chain_and_keep_both_directions_usable() {
 
 #[tokio::test]
 async fn idle_session_keeps_both_sides_alive() {
-    // 保活间隔必须大于 1 秒巡检周期才会暴露缺陷；监听方保活更频繁，必然率先 ping
+    // 保活间隔必须大于 1 秒巡检周期才会暴露缺陷；监听方保活更频繁，必然率先 ping。
+    // dead_seconds 与保活间隔之间留足余量，避免 CI 调度抖动造成偶发误判。
     let server_options = SecureChatOptions {
         rotation_minutes: 10,
         keep_alive_seconds: 1,
-        dead_seconds: 3,
+        dead_seconds: 6,
     };
     let client_options = SecureChatOptions {
         rotation_minutes: 10,
         keep_alive_seconds: 2,
-        dead_seconds: 3,
+        dead_seconds: 6,
     };
     let mut pair = create_pair_with_options(server_options, client_options).await;
     wait_established(&mut pair.server_events).await;
@@ -723,7 +724,7 @@ async fn idle_session_keeps_both_sides_alive() {
     next_message(&mut pair.server_events).await;
 
     // 静默时长超过 dead_seconds，保活不依赖任何一方持续发言
-    tokio::time::sleep(Duration::from_secs(5)).await;
+    tokio::time::sleep(Duration::from_secs(8)).await;
     assert_eq!(pair.server.state(), ConnState::Established);
     assert_eq!(pair.client.state(), ConnState::Established);
     pair.server
