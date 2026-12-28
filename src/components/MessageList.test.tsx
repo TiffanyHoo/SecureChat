@@ -38,26 +38,36 @@ const messageAt = (
 const peerGroupHeaders = () => screen.queryAllByText(/^对方 ·/);
 
 describe('MessageList 链接卡片', () => {
-  it('正文下方展示卡片，点击通过 onOpenLink 打开链接', () => {
-    const onOpenLink = vi.fn();
-    renderList(
-      [
-        messageAt('link-1', 0, {
-          content: 'https://example.com/post/1',
-          preview: { url: 'https://example.com/post/1', status: 'ready', title: '文章标题' },
-        }),
-      ],
-      () => {},
+  it('卡片由气泡原位生长而成：气泡外框保留，正文收起，不再有内边距', () => {
+    const { container } = render(
+      <MessageList
+        messages={[
+          messageAt('link-1', 0, {
+            content: 'https://example.com/post/1',
+            preview: { url: 'https://example.com/post/1', title: '文章标题' },
+          }),
+        ]}
+        onRespondOver={() => {}}
+        onToggleReaction={() => {}}
+      />,
     );
-    // 未传 onOpenLink 时卡片仍可渲染
     expect(screen.getByText('文章标题')).toBeInTheDocument();
+    expect(container.querySelector('[data-message-content]')).not.toBeInTheDocument();
+    const bubble = container.querySelector('[data-bubble-id="link-1"]');
+    expect(bubble?.className).not.toMatch(/\bpx-3\b|\bpy-2\b/);
+    expect(bubble?.className).toMatch(/bg-surface/);
+  });
 
-    const { unmount } = render(
+  it('点击卡片通过 onOpenLink 打开链接；本端消息的状态图标显示在卡片下方', () => {
+    const onOpenLink = vi.fn();
+    render(
       <MessageList
         messages={[
           messageAt('link-2', 0, {
+            kind: 'mine',
             content: 'https://example.com/post/2',
-            preview: { url: 'https://example.com/post/2', status: 'ready', title: '第二篇' },
+            status: 'delivered',
+            preview: { url: 'https://example.com/post/2', title: '第二篇' },
           }),
         ]}
         onRespondOver={() => {}}
@@ -67,7 +77,7 @@ describe('MessageList 链接卡片', () => {
     );
     fireEvent.click(screen.getByRole('button', { name: /第二篇/ }));
     expect(onOpenLink).toHaveBeenCalledWith('https://example.com/post/2');
-    unmount();
+    expect(screen.getByLabelText('已送达')).toBeInTheDocument();
   });
 });
 

@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
-  extractUrl,
   formatCountdown,
   initialSessionState,
   isFileAttachment,
   quoteSummary,
   sessionReducer,
+  soleUrl,
   type SessionState,
 } from './store';
 import type { SessionEvent } from './types';
@@ -650,33 +650,38 @@ describe('formatCountdown', () => {
   });
 });
 
-describe('extractUrl', () => {
-  it('提取正文中第一个 http(s) 链接', () => {
-    expect(extractUrl('看看这个 https://example.com/a?b=1 再看 http://other.org/x')).toBe(
-      'https://example.com/a?b=1',
-    );
+describe('soleUrl', () => {
+  it('只在正文恰好是一个链接时返回它', () => {
+    expect(soleUrl('https://example.com/a?b=1')).toBe('https://example.com/a?b=1');
+    expect(soleUrl('  https://example.com/post/1  ')).toBe('https://example.com/post/1');
   });
 
   it('去掉链接末尾的标点，保留链接内部的括号', () => {
-    expect(extractUrl('看这里：https://example.com/post/1，很有意思')).toBe(
-      'https://example.com/post/1',
-    );
-    expect(extractUrl('https://example.com/a.')).toBe('https://example.com/a');
-    expect(extractUrl('见 https://en.wikipedia.org/wiki/Foo_(bar) 吧')).toBe(
+    expect(soleUrl('https://example.com/a.')).toBe('https://example.com/a');
+    expect(soleUrl('https://en.wikipedia.org/wiki/Foo_(bar)')).toBe(
       'https://en.wikipedia.org/wiki/Foo_(bar)',
     );
-    expect(extractUrl('(https://example.com)')).toBe('https://example.com');
   });
 
-  it('没有链接时返回 null', () => {
-    expect(extractUrl('没有链接的普通消息')).toBeNull();
-    expect(extractUrl('ftp://example.com/file')).toBeNull();
+  it('链接夹杂其他内容或有多个链接时不生成卡片', () => {
+    expect(soleUrl('看这里：https://example.com/post/1')).toBeNull();
+    expect(soleUrl('https://a.com https://b.com')).toBeNull();
+    expect(soleUrl('看这里 https://example.com/post/1，很有意思')).toBeNull();
+    expect(soleUrl('见 https://en.wikipedia.org/wiki/Foo_(bar) 吧')).toBeNull();
+    expect(soleUrl('(https://example.com)')).toBeNull();
+    expect(soleUrl('https://example.com/post/1，很有意思')).toBeNull();
+  });
+
+  it('没有合法 http 链接时返回 null', () => {
+    expect(soleUrl('没有链接的普通消息')).toBeNull();
+    expect(soleUrl('ftp://example.com/file')).toBeNull();
+    expect(soleUrl('https://')).toBeNull();
   });
 });
 
 describe('链接卡片状态', () => {
-  it('抓取完成后展示卡片，预览图下载后填充', () => {
-    const received = sessionReducer(started(), {
+  const received = () =>
+    sessionReducer(started(), {
       type: 'event',
       event: event(1, 'message', {
         uid: 'u1',
@@ -685,18 +690,9 @@ describe('链接卡片状态', () => {
         sentAtUnixMs: 1,
       } as never),
     });
-    const loading = sessionReducer(received, {
-      type: 'link-preview-loading',
-      uid: 'u1',
-      url: 'https://example.com/post',
-    });
-    expect(loading.messages[0].preview).toEqual({
-      url: 'https://example.com/post',
-      status: 'loading',
-      title: '',
-    });
 
-    const ready = sessionReducer(loading, {
+  it('抓取成功后才生成卡片，预览图下载后填充', () => {
+    const ready = sessionReducer(received(), {
       type: 'link-preview',
       uid: 'u1',
       meta: {
@@ -710,7 +706,6 @@ describe('链接卡片状态', () => {
     // 卡片打开的仍是正文里写的地址
     expect(ready.messages[0].preview).toMatchObject({
       url: 'https://example.com/post',
-      status: 'ready',
       title: '文章标题',
       siteName: 'Example',
       imageUrl: 'https://example.com/cover.png',
@@ -725,26 +720,26 @@ describe('链接卡片状态', () => {
     expect(withImage.messages[0].preview?.image).toBe('blob:preview');
   });
 
-  it('页面没有预览图时标记为无图；抓取失败时移除卡片', () => {
-    const received = sessionReducer(started(), {
-      type: 'event',
-      event: event(1, 'message', { uid: 'u1', sender: '对方', content: 'https://example.org/', sentAtUnixMs: 1 } as never),
-    });
-    const loading = sessionReducer(received, {
-      type: 'link-preview-loading',
-      uid: 'u1',
-      url: 'https://example.org/',
-    });
-    expect(loading.messages[0].preview?.status).toBe('loading');
-
-    const noImage = sessionReducer(loading, {
+  it('页面没有预览图时标记为无图', () => {
+    const noImage = sessionReducer(received(), {
       type: 'link-preview',
       uid: 'u1',
-      meta: { url: 'https://example.org/', title: '只有标题' },
+      meta: { url: 'https://example.com/post', title: '只有标题' },
     });
-    expect(noImage.messages[0].preview).toMatchObject({ status: 'ready', image: null });
+    expect(noImage.messages[0].preview).toMatchObject({ image: null });
+  });
 
-    const failed = sessionReducer(loading, { type: 'link-preview-failed', uid: 'u1' });
-    expect(failed.messages[0].preview).toBeUndefined();
+  it('消息已被撤回时迟到的抓取结果不再生成卡片', () => {
+    const recalled = sessionReducer(received(), {
+      type: 'event',
+      event: event(2, 'recall', { uid: 'u1' } as never),
+    });
+    const late = sessionReducer(recalled, {
+      type: 'link-preview',
+      uid: 'u1',
+      meta: { url: 'https://example.com/post', title: '文章标题' },
+    });
+    expect(late.messages[0].preview).toBeUndefined();
+    expect(late.messages[0].kind).toBe('system');
   });
 });

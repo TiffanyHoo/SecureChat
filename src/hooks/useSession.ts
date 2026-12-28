@@ -2,16 +2,17 @@ import { useCallback, useEffect, useReducer, useRef } from 'react';
 import { writeText } from '@tauri-apps/plugin-clipboard-manager';
 import * as api from '../api';
 import {
-  extractUrl,
   initialSessionState,
   isConnected,
   sessionReducer,
+  soleUrl,
   type ChatMessage,
   type Prefs,
   type SessionAction,
   type SessionState,
 } from '../store';
 import { sniffImageMime } from '../lib/image';
+import { sendTransferMotion } from '../ui/motion';
 import type {
   AttachmentReadyPayload,
   CreateRoomParams,
@@ -95,16 +96,17 @@ export function useSession() {
 
   const loadPreview = useCallback(
     async (uid: string, url: string) => {
-      dispatch({ type: 'link-preview-loading', uid, url });
+      // 抓取期间不改动消息：成功后直接出现卡片，失败则保持普通文本
       let meta: Awaited<ReturnType<typeof api.fetchLinkPreview>>;
       try {
         meta = await api.fetchLinkPreview(url);
       } catch {
-        dispatch({ type: 'link-preview-failed', uid });
         return;
       }
       // 消息在抓取期间被撤回时不再展示
-      if (!stateRef.current.messages.some((message) => message.uid === uid && message.preview)) return;
+      if (!stateRef.current.messages.some((message) => message.uid === uid && !message.preview)) {
+        return;
+      }
       dispatch({ type: 'link-preview', uid, meta });
       if (!meta.imageUrl) return;
       try {
@@ -119,16 +121,18 @@ export function useSession() {
     [dispatch],
   );
 
-  // 消息里的第一个链接自动生成卡片；本端与对端消息都由本机抓取（不随消息传输）
+  // 正文恰好是一个链接的消息直接以卡片作为消息体；本端与对端消息都由本机抓取（不随消息传输）
   useEffect(() => {
     for (const message of state.messages) {
       if (message.attachment || message.preview || message.uid === undefined) continue;
       if (message.kind !== 'mine' && message.kind !== 'theirs') continue;
       if (previewed.current.has(message.uid)) continue;
-      const url = extractUrl(message.content);
+      const url = soleUrl(message.content);
       if (!url) continue;
       previewed.current.add(message.uid);
-      void loadPreview(message.uid, url);
+      // 自己发送的消息要等发送飞行落定后再换成卡片，否则飞行终点会落在骨架上
+      const delay = message.kind === 'mine' ? sendTransferMotion.durationMs : 0;
+      window.setTimeout(() => void loadPreview(message.uid!, url), delay);
     }
   }, [state.messages, loadPreview]);
 
@@ -752,7 +756,12 @@ export function useSession() {
     stopReading,
     noteTyping,
     stopTyping,
-    openLink: (url: string) => void api.openExternalLink(url).catch(() => undefined),
+    openLink: (url: string) =>
+      void api
+        .openExternalLink(url)
+        .catch((error) =>
+          dispatch({ type: 'command-error', message: `打开链接失败：${errorMessage(error)}` }),
+        ),
     setPrefs,
   };
 }

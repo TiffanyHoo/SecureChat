@@ -3,7 +3,8 @@ import type { LinkPreview } from '../store';
 
 interface LinkCardProps {
   preview: LinkPreview;
-  mine: boolean;
+  /** 是否自带外框；由消息气泡原位生长成卡片时为 false，沿用气泡的外框 */
+  framed?: boolean;
   onOpen: (url: string) => void;
 }
 
@@ -18,12 +19,11 @@ const hostOf = (url: string) => {
   }
 };
 
-const frame = (mine: boolean) =>
-  `block w-full min-w-[13rem] max-w-full cursor-pointer overflow-hidden rounded-2xl border text-left shadow-sm motion-safe:transition-[border-color,box-shadow] hover:border-accent hover:shadow-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus ${
-    mine
-      ? 'border-accent/30 bg-accent-soft/40'
-      : 'border-line bg-surface'
-  }`;
+const frame = (framed: boolean) =>
+  framed
+    ? 'block w-full min-w-[13rem] max-w-full cursor-pointer overflow-hidden rounded-2xl border border-line bg-surface text-left shadow-sm motion-safe:transition-[border-color,box-shadow] hover:border-accent hover:shadow-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus'
+    : // 圆角跟随气泡（含发送方向的缺角），外框、底色与悬停效果都由气泡承担
+      'block w-full min-w-[13rem] max-w-full cursor-pointer overflow-hidden rounded-[inherit] text-left';
 
 function Body({ preview }: { preview: LinkPreview }) {
   const host = hostOf(preview.url);
@@ -65,29 +65,11 @@ function Body({ preview }: { preview: LinkPreview }) {
 }
 
 /** 消息里的链接卡片；点击在系统浏览器中打开 */
-export function LinkCard({ preview, mine, onOpen }: LinkCardProps) {
-  if (preview.status === 'loading') {
-    return (
-      <div
-        role="status"
-        aria-label="正在解析链接"
-        className={`${frame(mine)} pointer-events-none`}
-      >
-        <div className="aspect-[1.91/1] animate-pulse bg-surface-muted" />
-        <div className="space-y-2 px-3 py-2.5">
-          <div className="h-2.5 w-2/5 animate-pulse rounded bg-surface-muted" />
-          <div className="h-3 w-11/12 animate-pulse rounded bg-surface-muted" />
-          <div className="h-3 w-3/5 animate-pulse rounded bg-surface-muted" />
-        </div>
-      </div>
-    );
-  }
-
+export function LinkCard({ preview, framed = true, onOpen }: LinkCardProps) {
   const image = preview.image;
-  // 页面声明了预览图且尚未失败（已下载或仍在下载）时才预留图片区域
-  const showPicture = Boolean(image) || (Boolean(preview.imageUrl) && image === undefined);
+  // 预览图下载完成前不预留图片区域，避免先出占位块再改变布局
   const [compact, setCompact] = useState(false);
-  const className = `${frame(mine)} group/card ${compact ? 'flex items-stretch' : ''}`;
+  const className = `${frame(framed)} group/card ${compact ? 'flex items-stretch' : ''}`;
 
   const picture = image ? (
     <img
@@ -99,11 +81,7 @@ export function LinkCard({ preview, mine, onOpen }: LinkCardProps) {
       }}
       className={compact ? 'size-full object-cover' : 'aspect-[1.91/1] w-full object-cover'}
     />
-  ) : (
-    <div
-      className={`animate-pulse bg-surface-muted ${compact ? 'size-full' : 'aspect-[1.91/1] w-full'}`}
-    />
-  );
+  ) : null;
 
   return (
     <button
@@ -117,13 +95,13 @@ export function LinkCard({ preview, mine, onOpen }: LinkCardProps) {
           <div className="min-w-0 flex-1 px-3 py-2.5">
             <Body preview={preview} />
           </div>
-          {showPicture && (
+          {picture && (
             <div className="w-[6.5rem] shrink-0 border-l border-line/60">{picture}</div>
           )}
         </>
       ) : (
         <>
-          {showPicture && picture}
+          {picture}
           <div className="px-3 py-2.5">
             <Body preview={preview} />
           </div>

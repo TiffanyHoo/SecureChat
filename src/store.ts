@@ -47,11 +47,9 @@ export interface MessageReaction {
   self: boolean;
 }
 
-/** 消息里的链接卡片；元数据由本机抓取，不随消息传输 */
+/** 链接消息的卡片；正文恰好是一个链接时才生成，元数据由本机抓取，不随消息传输 */
 export interface LinkPreview {
   url: string;
-  /** loading：正在抓取网页，只显示骨架 */
-  status: 'loading' | 'ready';
   title: string;
   description?: string;
   siteName?: string;
@@ -74,26 +72,30 @@ export interface ChatMessage {
   replyTo?: string;
   /** 本端文本消息的发送状态；不展示状态时为 undefined（issue #25） */
   status?: MessageStatus;
-  /** 正文中第一个链接的卡片 */
+  /** 正文恰好是一个链接时，卡片直接作为消息体展示 */
   preview?: LinkPreview;
 }
 
 const QUOTE_MAX_CHARS = 80;
 
-// 中文标点与右括号等收尾符号不属于链接本身
-const URL_PATTERN = /https?:\/\/[^\s<>"'`，。！？；：、）】》」]+/i;
-
-/** 提取正文里的第一个 http(s) 链接，并去掉末尾的标点；没有链接返回 null */
-export const extractUrl = (content: string): string | null => {
-  const match = URL_PATTERN.exec(content);
+/** 消息正文恰好是一个合法的 http(s) 链接时返回它（去掉末尾标点）；夹杂其他内容或有多个链接时返回 null */
+export const soleUrl = (content: string): string | null => {
+  const match = /^(https?:\/\/\S+)$/i.exec(content.trim());
   if (!match) return null;
-  let url = match[0].replace(/[.,;:!?]+$/, '');
+  // 紧跟在链接后面的中文等内容（没有空格隔开）不算链接的一部分
+  if (!/^[\x21-\x7e]+$/.test(match[1])) return null;
+  let url = match[1].replace(/[.,;:!?]+$/, '');
   // 右括号只有在不与左括号配对时才属于句尾标点（如维基百科带括号的地址）
   const open = (url.match(/\(/g) ?? []).length;
   while (url.endsWith(')') && (url.match(/\)/g) ?? []).length > open) {
     url = url.slice(0, -1);
   }
-  return url;
+  try {
+    new URL(url);
+    return url;
+  } catch {
+    return null;
+  }
 };
 
 /** 引用块摘要：图片显示占位，文本折叠空白并截断 */
@@ -255,12 +257,9 @@ export type SessionAction =
   | { type: 'rekeying'; value: boolean }
   | { type: 'copied'; ok: boolean }
   | { type: 'toggle-reaction'; uid: string; reaction: string }
-  | { type: 'link-preview-loading'; uid: string; url: string }
   | { type: 'link-preview'; uid: string; meta: LinkPreviewMeta }
   /** url 为 null 表示预览图下载失败，卡片退化为无图 */
   | { type: 'link-preview-image'; uid: string; url: string | null }
-  /** 网页抓取失败：移除骨架，正文保持纯文本 */
-  | { type: 'link-preview-failed'; uid: string }
   | { type: 'recall'; uid: string }
   | { type: 'recall-request'; uid: string }
   | { type: 'recall-confirm-cancel' }
@@ -751,27 +750,18 @@ export function sessionReducer(state: SessionState, action: SessionAction): Sess
         ...state,
         messages: toggleReaction(state.messages, action.uid, action.reaction, true),
       };
-    case 'link-preview-loading':
-      return {
-        ...state,
-        messages: state.messages.map((message) =>
-          message.uid === action.uid && !message.preview
-            ? { ...message, preview: { url: action.url, status: 'loading', title: '' } }
-            : message,
-        ),
-      };
     case 'link-preview': {
+      // 抓取成功后才生成卡片；抓取期间与失败时消息保持普通文本，不会出现骨架再消失的闪动
       const meta = action.meta;
       return {
         ...state,
         messages: state.messages.map((message) => {
-          if (message.uid !== action.uid || !message.preview) return message;
+          if (message.uid !== action.uid || message.preview) return message;
           // 卡片打开的是正文里写的地址；Rust 返回的 url 是跳转后的最终地址，仅用于补全预览图
           return {
             ...message,
             preview: {
-              ...message.preview,
-              status: 'ready' as const,
+              url: message.content.trim(),
               title: meta.title,
               ...(meta.description ? { description: meta.description } : {}),
               ...(meta.siteName ? { siteName: meta.siteName } : {}),
@@ -785,13 +775,6 @@ export function sessionReducer(state: SessionState, action: SessionAction): Sess
       return {
         ...state,
         messages: updatePreview(state.messages, action.uid, { image: action.url }),
-      };
-    case 'link-preview-failed':
-      return {
-        ...state,
-        messages: state.messages.map((message) =>
-          message.uid === action.uid ? { ...message, preview: undefined } : message,
-        ),
       };
     case 'recall':
       return {

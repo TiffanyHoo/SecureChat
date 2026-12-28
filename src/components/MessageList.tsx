@@ -104,33 +104,42 @@ function SendingClock() {
  * 消息状态图标（参考 WhatsApp）：
  * 发送中、已发送（对方尚未确认收到）为时钟，已送达（对方尚未查看）为单个白色勾，
  * 对方解读中为两个蓝色勾，已读为两个绿色勾。
+ * onSurface：图标直接放在页面背景上（链接卡片下方）时使用，改用页面文字色。
  */
-function MessageStatusIcon({ status }: { status: NonNullable<ChatMessage['status']> }) {
+function MessageStatusIcon({
+  status,
+  onSurface = false,
+}: {
+  status: NonNullable<ChatMessage['status']>;
+  onSurface?: boolean;
+}) {
   const title = STATUS_LABEL[status];
+  const idle = onSurface ? 'text-ink-muted' : undefined;
+  const current = onSurface ? 'currentColor' : '#ffffff';
   switch (status) {
     case 'sending':
     case 'sent':
       return (
-        <span title={title} aria-label={title} className="text-white/60">
+        <span title={title} aria-label={title} className={onSurface ? 'text-ink-muted' : 'text-white/60'}>
           <SendingClock />
         </span>
       );
     case 'delivered':
       return (
-        <span title={title} aria-label={title} className="text-white">
+        <span title={title} aria-label={title} className={idle ?? 'text-white'}>
           <CheckMarks />
         </span>
       );
     case 'reading':
       return (
-        <span title={title} aria-label={title} className="text-sky-300">
+        <span title={title} aria-label={title} className={idle ?? 'text-sky-300'}>
           {/* 解读中：白色 → 蓝 → 紫 → 粉 → 黄循环渐变并呼吸闪烁，表示对方正在看 */}
           <motion.span
             aria-hidden
             className="flex"
             animate={{
               opacity: [1, 0.35, 1],
-              color: ['#ffffff', '#7dd3fc', '#c4b5fd', '#f9a8d4', '#fcd34d', '#ffffff'],
+              color: [current, '#7dd3fc', '#c4b5fd', '#f9a8d4', '#fcd34d', current],
             }}
             transition={{ duration: 2.4, repeat: Infinity, ease: 'linear' }}
           >
@@ -595,7 +604,9 @@ export function MessageList({
                 !mine && message.uid
                   ? message.attachment
                     ? '消息：图片'
-                    : `消息：${message.content}`
+                    : message.preview
+                      ? '消息：链接'
+                      : `消息：${message.content}`
                   : undefined
               }
               aria-keyshortcuts={!mine && message.uid ? 'Shift+F10' : undefined}
@@ -615,15 +626,33 @@ export function MessageList({
               className={`relative inline-flex max-w-[min(23rem,80%)] flex-col rounded-2xl focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus ${
                 highlighted ? 'ring-2 ring-accent ring-offset-1' : ''
               } ${
+                // 链接卡片由气泡原位生长而成：外框保持不动，内边距与底色平滑过渡
                 message.attachment
                   ? ''
-                  : mine
-                    ? 'gap-1.5 bg-gradient-to-br from-accent to-accent-strong px-3 py-2 text-white shadow-sm'
-                    : 'gap-1.5 border border-line bg-surface px-3 py-2 text-ink shadow-sm'
-              } ${
+                  : message.preview
+                    ? mine
+                      ? 'gap-1.5 bg-gradient-to-br from-accent to-accent-strong shadow-sm'
+                      : 'gap-1.5 border border-line bg-surface shadow-sm'
+                    : mine
+                      ? 'gap-1.5 bg-gradient-to-br from-accent to-accent-strong px-3 py-2 text-white shadow-sm'
+                      : 'gap-1.5 border border-line bg-surface px-3 py-2 text-ink shadow-sm'
+              } motion-safe:transition-[padding,background-color,border-color,box-shadow] motion-safe:duration-300 ${
                 mine ? 'rounded-tr-sm' : 'rounded-tl-sm'
               }`}
             >
+              {/* 本端的链接卡片：渐变底上淡入一层卡片底色，避免底色瞬间切换 */}
+              {message.preview && mine && !message.attachment && (
+                <motion.span
+                  aria-hidden="true"
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  transition={{ duration: 0.3 }}
+                  className="pointer-events-none absolute inset-0 rounded-[inherit]"
+                  style={{
+                    background: 'color-mix(in srgb, var(--sc-accent-soft) 40%, var(--sc-surface))',
+                  }}
+                />
+              )}
               {message.attachment ? (
                 <div className="flex flex-col gap-1.5">
                   {message.replyTo && (
@@ -651,28 +680,53 @@ export function MessageList({
                   {message.replyTo && (
                     <QuoteBlock target={quoted} mine={mine} onJump={jumpToMessage} />
                   )}
-                  <div
-                    data-message-content
-                    className="text-sm leading-relaxed whitespace-pre-wrap select-text [overflow-wrap:anywhere]"
-                  >
-                    <CipherText
-                      ref={(handle) => {
-                        if (handle) cipherRefs.current.set(message.id, handle);
-                        else cipherRefs.current.delete(message.id);
-                      }}
-                      text={message.content}
-                    />
-                  </div>
-                  {message.preview && (
-                    <LinkCard
-                      preview={message.preview}
-                      mine={mine}
-                      onOpen={onOpenLink ?? (() => {})}
-                    />
-                  )}
+                  <AnimatePresence initial={false}>
+                    {message.preview ? (
+                      <motion.div
+                        key="link-card"
+                        initial={{ height: 0, opacity: 0 }}
+                        animate={{ height: 'auto', opacity: 1 }}
+                        transition={springEnter}
+                        className="relative"
+                      >
+                        <LinkCard
+                          preview={message.preview}
+                          framed={false}
+                          onOpen={onOpenLink ?? (() => {})}
+                        />
+                      </motion.div>
+                    ) : (
+                      <motion.div
+                        key="text"
+                        exit={{ height: 0, opacity: 0 }}
+                        transition={{ duration: 0.2, ease: 'easeOut' }}
+                        className={`relative ${mine ? 'text-white' : ''}`}
+                      >
+                        <div
+                          data-message-content
+                          className="text-sm leading-relaxed whitespace-pre-wrap select-text [overflow-wrap:anywhere]"
+                        >
+                          <CipherText
+                            ref={(handle) => {
+                              if (handle) cipherRefs.current.set(message.id, handle);
+                              else cipherRefs.current.delete(message.id);
+                            }}
+                            text={message.content}
+                          />
+                        </div>
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
                   {mine && showStatus && message.status && (
-                    <span className="self-end leading-none">
-                      <MessageStatusIcon status={message.status} />
+                    <span
+                      className={`relative self-end leading-none motion-safe:transition-colors motion-safe:duration-300 ${
+                        message.preview ? 'text-ink-muted' : ''
+                      }`}
+                    >
+                      <MessageStatusIcon
+                        status={message.status}
+                        onSurface={Boolean(message.preview)}
+                      />
                     </span>
                   )}
                 </>
