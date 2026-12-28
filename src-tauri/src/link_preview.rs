@@ -211,7 +211,10 @@ fn extract_meta(html: &str, base: &Url) -> LinkPreview {
             cursor = start + 5;
             continue;
         }
-        let end = lower[start..head_end].find('>').map(|offset| start + offset).unwrap_or(head_end);
+        let end = lower[start..head_end]
+            .find('>')
+            .map(|offset| start + offset)
+            .unwrap_or(head_end);
         // og 标签的键写在 property（或 name）属性里，值在 content 属性里
         let attributes = parse_attributes(&html[start..end]);
         let value_of = |key: &str| {
@@ -284,7 +287,12 @@ pub async fn fetch_link_preview(url: String) -> Result<LinkPreview, String> {
         };
     if !content_type.contains("text/html") && !content_type.contains("application/xhtml") {
         let reason = "链接不是网页";
-        log(DiagLevel::Warn, "link_preview_failed", &url, format!("type={content_type}"));
+        log(
+            DiagLevel::Warn,
+            "link_preview_failed",
+            &url,
+            format!("type={content_type}"),
+        );
         return Err(reason.into());
     }
     let base = Url::parse(&final_url).map_err(|error| error.to_string())?;
@@ -315,17 +323,22 @@ pub async fn fetch_link_preview_image(url: String) -> Result<tauri::ipc::Respons
         .timeout(TIMEOUT)
         .build()
         .map_err(|error| error.to_string())?;
-    let (content_type, _, body) =
-        match fetch_limited(&client, url.as_str(), MAX_IMAGE_BYTES).await {
-            Ok(fetched) => fetched,
-            Err(reason) => {
-                log(DiagLevel::Warn, "link_preview_image_failed", &url, &reason);
-                return Err(reason);
-            }
-        };
+    let (content_type, _, body) = match fetch_limited(&client, url.as_str(), MAX_IMAGE_BYTES).await
+    {
+        Ok(fetched) => fetched,
+        Err(reason) => {
+            log(DiagLevel::Warn, "link_preview_image_failed", &url, &reason);
+            return Err(reason);
+        }
+    };
     if !content_type.starts_with("image/") {
         let reason = "预览图不是图片";
-        log(DiagLevel::Warn, "link_preview_image_failed", &url, format!("type={content_type}"));
+        log(
+            DiagLevel::Warn,
+            "link_preview_image_failed",
+            &url,
+            format!("type={content_type}"),
+        );
         return Err(reason.into());
     }
     log(
@@ -379,8 +392,14 @@ mod tests {
     #[test]
     fn truncates_long_text() {
         let base = Url::parse("https://example.org/").unwrap();
-        let html = format!("<meta property=\"og:title\" content=\"{}\">", "长".repeat(250));
-        assert_eq!(extract_meta(&html, &base).title.chars().count(), TITLE_MAX_CHARS + 1);
+        let html = format!(
+            "<meta property=\"og:title\" content=\"{}\">",
+            "长".repeat(250)
+        );
+        assert_eq!(
+            extract_meta(&html, &base).title.chars().count(),
+            TITLE_MAX_CHARS + 1
+        );
         assert_eq!(truncate_chars("abc", 3), "abc");
     }
 
@@ -398,6 +417,9 @@ mod tests {
         let redacted = detail.replace(url, "<url>").replace(['\r', '\n'], " ");
         assert!(!redacted.contains("token"));
         assert!(!redacted.contains("post/1"));
-        assert_eq!(redacted, "无法访问网页：error sending request for url (<url>) ");
+        assert_eq!(
+            redacted,
+            "无法访问网页：error sending request for url (<url>) "
+        );
     }
 }

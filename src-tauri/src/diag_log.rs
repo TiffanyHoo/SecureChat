@@ -90,7 +90,14 @@ fn toast(app: &tauri::AppHandle, body: &str) {
 /// 在系统文件管理器中打开日志目录（issue #26）
 pub fn open_log_dir(app: tauri::AppHandle) {
     let Some(dir) = log_dir() else {
-        toast(&app, if CONSOLE_ONLY { "开发模式下日志只输出到控制台" } else { "日志目录尚未初始化" });
+        toast(
+            &app,
+            if CONSOLE_ONLY {
+                "开发模式下日志只输出到控制台"
+            } else {
+                "日志目录尚未初始化"
+            },
+        );
         return;
     };
     let opened = std::process::Command::new("explorer.exe").arg(&dir).spawn();
@@ -121,7 +128,14 @@ pub fn spawn_export(app: tauri::AppHandle) {
     tauri::async_runtime::spawn(async move {
         use tauri_plugin_dialog::DialogExt;
         let Some(dir) = log_dir() else {
-            toast(&app, if CONSOLE_ONLY { "开发模式下日志只输出到控制台" } else { "日志目录尚未初始化" });
+            toast(
+                &app,
+                if CONSOLE_ONLY {
+                    "开发模式下日志只输出到控制台"
+                } else {
+                    "日志目录尚未初始化"
+                },
+            );
             return;
         };
         let Some(picked) = app
