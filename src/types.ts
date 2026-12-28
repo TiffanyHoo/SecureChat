@@ -82,6 +82,16 @@ export interface KeyPayload {
   nextRotationUnixMs: number | null;
 }
 
+/** Rust 侧抓取到的链接元数据（Open Graph 标签，缺失时回退到 title / meta description） */
+export interface LinkPreviewMeta {
+  url: string;
+  title: string;
+  description?: string | null;
+  siteName?: string | null;
+  /** 页面声明的预览图地址（已补全为绝对地址）；没有则为空 */
+  imageUrl?: string | null;
+}
+
 /** 本端文本消息的状态（issue #25）；对端不支持回执或本端关闭回执时不展示 */
 export type MessageStatus = 'sending' | 'sent' | 'delivered' | 'reading' | 'read';
 

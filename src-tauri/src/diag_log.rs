@@ -15,15 +15,38 @@ const ROTATED_NAME: &str = "schat.log.1";
 
 static LOG_DIR: std::sync::OnceLock<Mutex<PathBuf>> = std::sync::OnceLock::new();
 
+/// 开发构建只输出到控制台，不写日志文件：避免与正式版共用同一目录互相混杂
+pub const CONSOLE_ONLY: bool = cfg!(debug_assertions);
+
 fn log_dir() -> Option<PathBuf> {
+    if CONSOLE_ONLY {
+        return None;
+    }
     LOG_DIR
         .get()
         .and_then(|dir| dir.lock().ok())
         .map(|dir| dir.clone())
 }
 
-/// 安装诊断回调，返回日志文件路径。超过大小上限的旧日志会被轮转为一份 `.1` 备份。
-pub fn init(log_dir: &Path) -> std::io::Result<PathBuf> {
+/// 安装诊断回调：开发构建输出到控制台；正式构建写入日志文件并返回文件路径。
+/// 超过大小上限的旧日志会被轮转为一份 `.1` 备份。
+pub fn init(log_dir: Option<&Path>) -> std::io::Result<Option<PathBuf>> {
+    if CONSOLE_ONLY {
+        diag::set_sink(Arc::new(|level, event, message| {
+            eprintln!("{} [{level}] {event}: {message}", timestamp());
+        }));
+        return Ok(None);
+    }
+    let Some(log_dir) = log_dir else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "日志目录不可用",
+        ));
+    };
+    init_file(log_dir).map(Some)
+}
+
+fn init_file(log_dir: &Path) -> std::io::Result<PathBuf> {
     fs::create_dir_all(log_dir)?;
     let path = log_dir.join(LOG_NAME);
     let rotated = log_dir.join(ROTATED_NAME);
@@ -67,7 +90,7 @@ fn toast(app: &tauri::AppHandle, body: &str) {
 /// 在系统文件管理器中打开日志目录（issue #26）
 pub fn open_log_dir(app: tauri::AppHandle) {
     let Some(dir) = log_dir() else {
-        toast(&app, "日志目录尚未初始化");
+        toast(&app, if CONSOLE_ONLY { "开发模式下日志只输出到控制台" } else { "日志目录尚未初始化" });
         return;
     };
     let opened = std::process::Command::new("explorer.exe").arg(&dir).spawn();
@@ -98,7 +121,7 @@ pub fn spawn_export(app: tauri::AppHandle) {
     tauri::async_runtime::spawn(async move {
         use tauri_plugin_dialog::DialogExt;
         let Some(dir) = log_dir() else {
-            toast(&app, "日志目录尚未初始化");
+            toast(&app, if CONSOLE_ONLY { "开发模式下日志只输出到控制台" } else { "日志目录尚未初始化" });
             return;
         };
         let Some(picked) = app
@@ -185,7 +208,7 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join(LOG_NAME), vec![b'x'; MAX_BYTES as usize]).unwrap();
         fs::write(dir.join(format!("{LOG_NAME}.1")), b"old").unwrap();
-        let path = init(&dir).unwrap();
+        let path = init_file(&dir).unwrap();
         assert_eq!(file_size(&dir.join(format!("{LOG_NAME}.1"))), MAX_BYTES);
         assert_eq!(file_size(&path), 0);
         // 日志句柄由进程级回调持有，Windows 下无法删除正在写入的文件，所以不强制清理。

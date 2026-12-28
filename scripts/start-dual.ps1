@@ -6,14 +6,15 @@
 # 说明：
 #   - 两个实例用 --config 把 beforeDevCommand 置空（scripts\tauri.no-dev-server.json），
 #     不再各自拉 vite；tauri CLI 会自己轮询 devUrl 直到 vite 就绪才启动应用，无竞态；
-#   - 两个实例使用独立 WebView2 用户数据目录（%TEMP%\SChat-A / SChat-B），
+#   - 两个实例都保留 tauri 自带的源码监听：修改 Rust 代码后各自重新编译并重启，
+#     两者共用 target 目录，实际只编译一次；
 #     避免窗口起不来；
 #   - 每个实例一个控制台窗口展示 tauri/cargo 日志，关闭窗口或 Ctrl+C 即停对应实例；
 #   - vite 常驻后台，重跑脚本秒复用；想彻底清理需关闭 vite 那个控制台窗口。
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot\..
 
-$instanceArgs = 'tauri', 'dev', '--no-watch', '--config', "$PSScriptRoot\tauri.no-dev-server.json"
+$instanceArgs = 'tauri', 'dev', '--config', "$PSScriptRoot\tauri.no-dev-server.json"
 
 # vite：全局唯一一份 dev server
 if (-not (Get-NetTCPConnection -LocalPort 1428 -State Listen -ErrorAction SilentlyContinue)) {

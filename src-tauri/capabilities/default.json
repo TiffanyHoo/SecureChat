@@ -6,6 +6,7 @@
   "permissions": [
     "core:default",
     "clipboard-manager:allow-write-text",
-    "notification:default"
+    "notification:default",
+    "opener:allow-open-url"
   ]
 }

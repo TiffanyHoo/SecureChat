@@ -45,6 +45,7 @@ export default function App() {
     saveFile,
     cancelImage,
     openImagePreview,
+    openLink,
     sendReaction,
     requestOver,
     cancelOver,
@@ -408,6 +409,7 @@ export default function App() {
         onCancelImage={(uid) => void cancelImage(uid)}
         onOpenImage={(url, uid) => void openImagePreview(url, uid)}
         onSaveFile={(uid, name) => void saveFile(uid, name)}
+        onOpenLink={(url) => void openLink(url)}
         onReply={(uid) => {
           setReplyToUid(uid);
           messageInputRef.current?.focus();

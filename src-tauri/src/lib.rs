@@ -3,6 +3,7 @@ mod bridge;
 mod commands;
 mod desktop;
 mod diag_log;
+mod link_preview;
 mod preview;
 mod updater;
 
@@ -14,6 +15,7 @@ pub fn run() {
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(commands::AppState::default())
         .manage(preview::PreviewState::default())
@@ -40,6 +42,8 @@ pub fn run() {
             commands::set_receipts_enabled,
             commands::send_typing,
             commands::send_receipt,
+            link_preview::fetch_link_preview,
+            link_preview::fetch_link_preview_image,
             updater::check_update,
             updater::install_update,
         ])
@@ -50,7 +54,7 @@ pub fn run() {
                 .path()
                 .app_log_dir()
                 .map_err(|error| error.to_string())
-                .and_then(|dir| diag_log::init(&dir).map_err(|error| error.to_string()));
+                .and_then(|dir| diag_log::init(Some(&dir)).map_err(|error| error.to_string()));
             match log {
                 Ok(_) => diag_log::log_app_started(),
                 // 日志初始化失败不应阻止应用启动，也没有别处可以记录。

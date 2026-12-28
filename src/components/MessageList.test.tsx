@@ -37,6 +37,40 @@ const messageAt = (
 
 const peerGroupHeaders = () => screen.queryAllByText(/^对方 ·/);
 
+describe('MessageList 链接卡片', () => {
+  it('正文下方展示卡片，点击通过 onOpenLink 打开链接', () => {
+    const onOpenLink = vi.fn();
+    renderList(
+      [
+        messageAt('link-1', 0, {
+          content: 'https://example.com/post/1',
+          preview: { url: 'https://example.com/post/1', status: 'ready', title: '文章标题' },
+        }),
+      ],
+      () => {},
+    );
+    // 未传 onOpenLink 时卡片仍可渲染
+    expect(screen.getByText('文章标题')).toBeInTheDocument();
+
+    const { unmount } = render(
+      <MessageList
+        messages={[
+          messageAt('link-2', 0, {
+            content: 'https://example.com/post/2',
+            preview: { url: 'https://example.com/post/2', status: 'ready', title: '第二篇' },
+          }),
+        ]}
+        onRespondOver={() => {}}
+        onToggleReaction={() => {}}
+        onOpenLink={onOpenLink}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: /第二篇/ }));
+    expect(onOpenLink).toHaveBeenCalledWith('https://example.com/post/2');
+    unmount();
+  });
+});
+
 describe('MessageList 印章动画', () => {
   beforeEach(() => {
     vi.useFakeTimers();

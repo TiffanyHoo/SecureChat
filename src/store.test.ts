@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  extractUrl,
   formatCountdown,
   initialSessionState,
   isFileAttachment,
@@ -646,5 +647,104 @@ describe('formatCountdown', () => {
     expect(formatCountdown(11_001, 10_000)).toBe('00:00:02');
     expect(formatCountdown(9_000, 10_000)).toBe('00:00:00');
     expect(formatCountdown(null, 10_000)).toBe('--:--:--');
+  });
+});
+
+describe('extractUrl', () => {
+  it('提取正文中第一个 http(s) 链接', () => {
+    expect(extractUrl('看看这个 https://example.com/a?b=1 再看 http://other.org/x')).toBe(
+      'https://example.com/a?b=1',
+    );
+  });
+
+  it('去掉链接末尾的标点，保留链接内部的括号', () => {
+    expect(extractUrl('看这里：https://example.com/post/1，很有意思')).toBe(
+      'https://example.com/post/1',
+    );
+    expect(extractUrl('https://example.com/a.')).toBe('https://example.com/a');
+    expect(extractUrl('见 https://en.wikipedia.org/wiki/Foo_(bar) 吧')).toBe(
+      'https://en.wikipedia.org/wiki/Foo_(bar)',
+    );
+    expect(extractUrl('(https://example.com)')).toBe('https://example.com');
+  });
+
+  it('没有链接时返回 null', () => {
+    expect(extractUrl('没有链接的普通消息')).toBeNull();
+    expect(extractUrl('ftp://example.com/file')).toBeNull();
+  });
+});
+
+describe('链接卡片状态', () => {
+  it('抓取完成后展示卡片，预览图下载后填充', () => {
+    const received = sessionReducer(started(), {
+      type: 'event',
+      event: event(1, 'message', {
+        uid: 'u1',
+        sender: '对方',
+        content: 'https://example.com/post',
+        sentAtUnixMs: 1,
+      } as never),
+    });
+    const loading = sessionReducer(received, {
+      type: 'link-preview-loading',
+      uid: 'u1',
+      url: 'https://example.com/post',
+    });
+    expect(loading.messages[0].preview).toEqual({
+      url: 'https://example.com/post',
+      status: 'loading',
+      title: '',
+    });
+
+    const ready = sessionReducer(loading, {
+      type: 'link-preview',
+      uid: 'u1',
+      meta: {
+        url: 'https://example.com/post?id=1',
+        title: '文章标题',
+        description: '摘要',
+        siteName: 'Example',
+        imageUrl: 'https://example.com/cover.png',
+      },
+    });
+    // 卡片打开的仍是正文里写的地址
+    expect(ready.messages[0].preview).toMatchObject({
+      url: 'https://example.com/post',
+      status: 'ready',
+      title: '文章标题',
+      siteName: 'Example',
+      imageUrl: 'https://example.com/cover.png',
+    });
+    expect(ready.messages[0].preview?.image).toBeUndefined();
+
+    const withImage = sessionReducer(ready, {
+      type: 'link-preview-image',
+      uid: 'u1',
+      url: 'blob:preview',
+    });
+    expect(withImage.messages[0].preview?.image).toBe('blob:preview');
+  });
+
+  it('页面没有预览图时标记为无图；抓取失败时移除卡片', () => {
+    const received = sessionReducer(started(), {
+      type: 'event',
+      event: event(1, 'message', { uid: 'u1', sender: '对方', content: 'https://example.org/', sentAtUnixMs: 1 } as never),
+    });
+    const loading = sessionReducer(received, {
+      type: 'link-preview-loading',
+      uid: 'u1',
+      url: 'https://example.org/',
+    });
+    expect(loading.messages[0].preview?.status).toBe('loading');
+
+    const noImage = sessionReducer(loading, {
+      type: 'link-preview',
+      uid: 'u1',
+      meta: { url: 'https://example.org/', title: '只有标题' },
+    });
+    expect(noImage.messages[0].preview).toMatchObject({ status: 'ready', image: null });
+
+    const failed = sessionReducer(loading, { type: 'link-preview-failed', uid: 'u1' });
+    expect(failed.messages[0].preview).toBeUndefined();
   });
 });

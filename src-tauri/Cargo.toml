@@ -21,11 +21,14 @@ tauri-plugin-clipboard-manager = "2"
 # 仅在 Rust 侧使用选择/保存对话框，不向前端开放权限
 tauri-plugin-dialog = "2"
 tauri-plugin-notification = "2"
+# 链接卡片点击后在系统浏览器中打开
+tauri-plugin-opener = "2"
 tauri-plugin-updater = "2"
 tokio = { version = "1", features = ["sync", "time"] }
 zeroize = "1"
+# 链接预览在本机抓取网页与预览图；借用 updater 已引入的 reqwest，额外打开 TLS 与 Windows 系统代理。
+# 根证书取自系统证书库：企业网络常会用自签 CA 做 TLS 解析，内置的根证书集校验不过
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "system-proxy"] }
 
 [target.'cfg(windows)'.dependencies]
-# 只借 feature 合并让 updater 的 reqwest 读取 Windows 系统代理，否则它只认环境变量
-reqwest = { version = "0.12", default-features = false, features = ["system-proxy"] }
 windows-sys = { version = "0.61", features = ["Win32_System_Diagnostics_Debug", "Win32_UI_WindowsAndMessaging"] }

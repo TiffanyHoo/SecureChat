@@ -1,10 +1,12 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import { openUrl as openExternalUrl } from '@tauri-apps/plugin-opener';
 import type {
   CreateRoomParams,
   CreateRoomResult,
   JoinRoomParams,
   JoinRoomResult,
+  LinkPreviewMeta,
   OverKind,
   SessionEvent,
   SessionSnapshot,
@@ -80,6 +82,15 @@ export const setReceiptsEnabled = (sessionId: number, enabled: boolean) =>
 
 export const onSessionEvent = (handler: (event: SessionEvent) => void) =>
   listen<SessionEvent>('session-event', (event) => handler(event.payload));
+
+/** 本机抓取网页的 Open Graph 标签；非网页、超时或超过大小限制时抛错 */
+export const fetchLinkPreview = (url: string) =>
+  invoke<LinkPreviewMeta>('fetch_link_preview', { url });
+/** 下载预览图字节，由前端转成对象地址展示 */
+export const fetchLinkPreviewImage = (url: string) =>
+  invoke<ArrayBuffer>('fetch_link_preview_image', { url });
+/** 在系统浏览器中打开链接（只应传入 http / https 地址） */
+export const openExternalLink = (url: string) => openExternalUrl(url);
 
 export const checkUpdate = (manual: boolean) => invoke<void>('check_update', { manual });
 export const installUpdate = () => invoke<void>('install_update');

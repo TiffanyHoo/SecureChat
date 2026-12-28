@@ -1,5 +1,6 @@
 import type {
   ConnectionState,
+  LinkPreviewMeta,
   MessageStatus,
   SessionEvent,
   SessionSnapshot,
@@ -46,6 +47,20 @@ export interface MessageReaction {
   self: boolean;
 }
 
+/** 消息里的链接卡片；元数据由本机抓取，不随消息传输 */
+export interface LinkPreview {
+  url: string;
+  /** loading：正在抓取网页，只显示骨架 */
+  status: 'loading' | 'ready';
+  title: string;
+  description?: string;
+  siteName?: string;
+  /** 页面声明的预览图地址；没有则卡片不显示图片 */
+  imageUrl?: string;
+  /** 已下载的预览图对象地址；声明了 imageUrl 但这里为空表示仍在下载，null 表示下载失败 */
+  image?: string | null;
+}
+
 export interface ChatMessage {
   id: string;
   kind: MessageKind;
@@ -59,9 +74,27 @@ export interface ChatMessage {
   replyTo?: string;
   /** 本端文本消息的发送状态；不展示状态时为 undefined（issue #25） */
   status?: MessageStatus;
+  /** 正文中第一个链接的卡片 */
+  preview?: LinkPreview;
 }
 
 const QUOTE_MAX_CHARS = 80;
+
+// 中文标点与右括号等收尾符号不属于链接本身
+const URL_PATTERN = /https?:\/\/[^\s<>"'`，。！？；：、）】》」]+/i;
+
+/** 提取正文里的第一个 http(s) 链接，并去掉末尾的标点；没有链接返回 null */
+export const extractUrl = (content: string): string | null => {
+  const match = URL_PATTERN.exec(content);
+  if (!match) return null;
+  let url = match[0].replace(/[.,;:!?]+$/, '');
+  // 右括号只有在不与左括号配对时才属于句尾标点（如维基百科带括号的地址）
+  const open = (url.match(/\(/g) ?? []).length;
+  while (url.endsWith(')') && (url.match(/\)/g) ?? []).length > open) {
+    url = url.slice(0, -1);
+  }
+  return url;
+};
 
 /** 引用块摘要：图片显示占位，文本折叠空白并截断 */
 export const quoteSummary = (message: Pick<ChatMessage, 'content' | 'attachment'>) => {
@@ -222,6 +255,12 @@ export type SessionAction =
   | { type: 'rekeying'; value: boolean }
   | { type: 'copied'; ok: boolean }
   | { type: 'toggle-reaction'; uid: string; reaction: string }
+  | { type: 'link-preview-loading'; uid: string; url: string }
+  | { type: 'link-preview'; uid: string; meta: LinkPreviewMeta }
+  /** url 为 null 表示预览图下载失败，卡片退化为无图 */
+  | { type: 'link-preview-image'; uid: string; url: string | null }
+  /** 网页抓取失败：移除骨架，正文保持纯文本 */
+  | { type: 'link-preview-failed'; uid: string }
   | { type: 'recall'; uid: string }
   | { type: 'recall-request'; uid: string }
   | { type: 'recall-confirm-cancel' }
@@ -269,6 +308,17 @@ const updateAttachment = (
   messages.map((message) =>
     message.uid === uid && message.attachment
       ? { ...message, attachment: { ...message.attachment, ...update } }
+      : message,
+  );
+
+const updatePreview = (
+  messages: ChatMessage[],
+  uid: string,
+  update: { image: string | null },
+): ChatMessage[] =>
+  messages.map((message) =>
+    message.uid === uid && message.preview
+      ? { ...message, preview: { ...message.preview, ...update } }
       : message,
   );
 
@@ -700,6 +750,48 @@ export function sessionReducer(state: SessionState, action: SessionAction): Sess
       return {
         ...state,
         messages: toggleReaction(state.messages, action.uid, action.reaction, true),
+      };
+    case 'link-preview-loading':
+      return {
+        ...state,
+        messages: state.messages.map((message) =>
+          message.uid === action.uid && !message.preview
+            ? { ...message, preview: { url: action.url, status: 'loading', title: '' } }
+            : message,
+        ),
+      };
+    case 'link-preview': {
+      const meta = action.meta;
+      return {
+        ...state,
+        messages: state.messages.map((message) => {
+          if (message.uid !== action.uid || !message.preview) return message;
+          // 卡片打开的是正文里写的地址；Rust 返回的 url 是跳转后的最终地址，仅用于补全预览图
+          return {
+            ...message,
+            preview: {
+              ...message.preview,
+              status: 'ready' as const,
+              title: meta.title,
+              ...(meta.description ? { description: meta.description } : {}),
+              ...(meta.siteName ? { siteName: meta.siteName } : {}),
+              ...(meta.imageUrl ? { imageUrl: meta.imageUrl } : { image: null }),
+            },
+          };
+        }),
+      };
+    }
+    case 'link-preview-image':
+      return {
+        ...state,
+        messages: updatePreview(state.messages, action.uid, { image: action.url }),
+      };
+    case 'link-preview-failed':
+      return {
+        ...state,
+        messages: state.messages.map((message) =>
+          message.uid === action.uid ? { ...message, preview: undefined } : message,
+        ),
       };
     case 'recall':
       return {

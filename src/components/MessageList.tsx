@@ -21,6 +21,7 @@ import {
 import { CipherText, type CipherTextHandle } from './CipherText';
 import { FileMessage } from './FileMessage';
 import { ImageMessage } from './ImageMessage';
+import { LinkCard } from './LinkCard';
 
 interface MessageListProps {
   messages: ChatMessage[];
@@ -46,6 +47,8 @@ interface MessageListProps {
   onOpenImage?: (url: string, uid?: string) => void;
   /** 保存接收到的通用文件（issue #24） */
   onSaveFile?: (uid: string, name: string) => void;
+  /** 点击链接卡片，在系统浏览器中打开 */
+  onOpenLink?: (url: string) => void;
 }
 
 const REACTION_EMOJI: Record<ReactionKey, string> = {
@@ -360,6 +363,7 @@ export function MessageList({
   onRecallCancel,
   onOpenImage,
   onSaveFile,
+  onOpenLink,
 }: MessageListProps) {
   const listRef = useRef<HTMLOListElement>(null);
   const bubbleRefs = useRef(new Map<string, HTMLDivElement>());
@@ -659,6 +663,13 @@ export function MessageList({
                       text={message.content}
                     />
                   </div>
+                  {message.preview && (
+                    <LinkCard
+                      preview={message.preview}
+                      mine={mine}
+                      onOpen={onOpenLink ?? (() => {})}
+                    />
+                  )}
                   {mine && showStatus && message.status && (
                     <span className="self-end leading-none">
                       <MessageStatusIcon status={message.status} />

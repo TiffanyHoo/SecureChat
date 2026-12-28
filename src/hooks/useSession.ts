@@ -2,6 +2,7 @@ import { useCallback, useEffect, useReducer, useRef } from 'react';
 import { writeText } from '@tauri-apps/plugin-clipboard-manager';
 import * as api from '../api';
 import {
+  extractUrl,
   initialSessionState,
   isConnected,
   sessionReducer,
@@ -64,10 +65,14 @@ const mimeForFileName = (name: string) => {
   }
 };
 
+/** 释放消息占用的对象地址（图片附件、链接预览图） */
+const revokeMessageUrls = (message: ChatMessage) => {
+  if (message.attachment?.url) URL.revokeObjectURL(message.attachment.url);
+  if (message.preview?.image) URL.revokeObjectURL(message.preview.image);
+};
+
 const revokeAttachmentUrls = (messages: ChatMessage[]) => {
-  for (const message of messages) {
-    if (message.attachment?.url) URL.revokeObjectURL(message.attachment.url);
-  }
+  for (const message of messages) revokeMessageUrls(message);
 };
 
 const newMessageUid = () =>
@@ -85,6 +90,47 @@ export function useSession() {
   }, []);
 
   const hydrating = useRef(new Set<string>());
+  /** 已发起过链接抓取的消息 uid：抓取失败后不再重试 */
+  const previewed = useRef(new Set<string>());
+
+  const loadPreview = useCallback(
+    async (uid: string, url: string) => {
+      dispatch({ type: 'link-preview-loading', uid, url });
+      let meta: Awaited<ReturnType<typeof api.fetchLinkPreview>>;
+      try {
+        meta = await api.fetchLinkPreview(url);
+      } catch {
+        dispatch({ type: 'link-preview-failed', uid });
+        return;
+      }
+      // 消息在抓取期间被撤回时不再展示
+      if (!stateRef.current.messages.some((message) => message.uid === uid && message.preview)) return;
+      dispatch({ type: 'link-preview', uid, meta });
+      if (!meta.imageUrl) return;
+      try {
+        const bytes = new Uint8Array(await api.fetchLinkPreviewImage(meta.imageUrl));
+        if (!stateRef.current.messages.some((message) => message.uid === uid && message.preview)) return;
+        const blob = new Blob([bytes], { type: sniffImageMime(bytes) });
+        dispatch({ type: 'link-preview-image', uid, url: URL.createObjectURL(blob) });
+      } catch {
+        dispatch({ type: 'link-preview-image', uid, url: null });
+      }
+    },
+    [dispatch],
+  );
+
+  // 消息里的第一个链接自动生成卡片；本端与对端消息都由本机抓取（不随消息传输）
+  useEffect(() => {
+    for (const message of state.messages) {
+      if (message.attachment || message.preview || message.uid === undefined) continue;
+      if (message.kind !== 'mine' && message.kind !== 'theirs') continue;
+      if (previewed.current.has(message.uid)) continue;
+      const url = extractUrl(message.content);
+      if (!url) continue;
+      previewed.current.add(message.uid);
+      void loadPreview(message.uid, url);
+    }
+  }, [state.messages, loadPreview]);
 
   const hydrateAttachment = useCallback(
     async (sessionId: number, payload: AttachmentReadyPayload) => {
@@ -151,7 +197,7 @@ export function useSession() {
         const target = current.messages.find(
           (message) => message.uid === event.payload.uid && message.kind === 'theirs',
         );
-        if (target?.attachment?.url) URL.revokeObjectURL(target.attachment.url);
+        if (target) revokeMessageUrls(target);
       }
       dispatch({ type: 'event', event });
 
@@ -611,7 +657,7 @@ export function useSession() {
         (message) => message.uid === uid && message.kind === 'mine',
       );
       if (!latest) return;
-      if (latest.attachment?.url) URL.revokeObjectURL(latest.attachment.url);
+      revokeMessageUrls(latest);
       dispatch({ type: 'recall', uid });
       // 强制发送已成功：对端能处理撤回帧，本次会话内不再重复确认
       if (force) dispatch({ type: 'peer-recall-confirmed' });
@@ -706,6 +752,7 @@ export function useSession() {
     stopReading,
     noteTyping,
     stopTyping,
+    openLink: (url: string) => void api.openExternalLink(url).catch(() => undefined),
     setPrefs,
   };
 }
