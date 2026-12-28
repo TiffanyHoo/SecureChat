@@ -54,4 +54,7 @@ export const sendTransferMotion = {
   tilt: 4,
   popScale: 1.04,
   popDurationMs: 220,
+  /** 飞行途中逐字加密的时间窗（按线性时间计，占飞行时长的比例）：字符自左向右翻滚并落定为密文 */
+  encryptFrom: 0.3,
+  encryptTo: 0.9,
 } as const;

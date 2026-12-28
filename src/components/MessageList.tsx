@@ -124,7 +124,7 @@ function MessageStatusIcon({ status }: { status: NonNullable<ChatMessage['status
           {/* 解读中：白色 → 蓝 → 紫 → 粉 → 黄循环渐变并呼吸闪烁，表示对方正在看 */}
           <motion.span
             aria-hidden
-            className="inline-flex"
+            className="flex"
             animate={{
               opacity: [1, 0.35, 1],
               color: ['#ffffff', '#7dd3fc', '#c4b5fd', '#f9a8d4', '#fcd34d', '#ffffff'],

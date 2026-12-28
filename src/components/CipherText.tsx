@@ -32,7 +32,8 @@ const POOL_WIDE = [
 
 // 匀速解码速度：ms/字，总时长随文本长度自适应
 const DECODE_SPEED_MS_PER_CHAR = 20;
-const FLIP_INTERVAL_MS = 45;
+// 翻滚态密文字符的刷新间隔
+export const FLIP_INTERVAL_MS = 45;
 
 type CharState = 'plain' | 'cipher' | 'rolling';
 
@@ -45,9 +46,32 @@ interface CharEntry {
   state: CharState;
 }
 
-function randGlyph(ch: string): string {
+function pickGlyph(ch: string, random: number): string {
   const pool = ch.charCodeAt(0) < 128 ? POOL_ALNUM : POOL_WIDE;
-  return pool[Math.floor(Math.random() * pool.length)];
+  return pool[Math.floor(random * pool.length)];
+}
+
+/** 翻滚中的随机密文字符 */
+export function randGlyph(ch: string): string {
+  return pickGlyph(ch, Math.random());
+}
+
+// 同一段文字始终映射到同一组密文字符（FNV-1a 哈希作种子的 mulberry32）：
+// 发送飞行的幽灵层与落地后的真实气泡据此共用同一组字符，交接时内容不跳变
+export function cipherGlyphsFor(text: string): string[] {
+  let seed = 0x811c9dc5;
+  for (let i = 0; i < text.length; i += 1) {
+    seed = Math.imul(seed ^ text.charCodeAt(i), 0x01000193);
+  }
+  let state = seed >>> 0;
+  const next = () => {
+    state = (state + 0x6d2b79f5) | 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  return Array.from(text, (ch) => pickGlyph(ch, next()));
 }
 
 // 原始字符常驻 span 内占位，密文字符由内层 .cipher-glyph 绝对定位覆盖显示
@@ -151,7 +175,11 @@ export function CipherText({ text, ref }: { text: string; ref?: Ref<CipherTextHa
     if (!container) return;
     container.textContent = '';
     const entries: CharEntry[] = [];
+    const glyphs = cipherGlyphsFor(text);
+    let index = 0;
     for (const ch of text) {
+      const cipherGlyph = glyphs[index];
+      index += 1;
       if (ch === '\r') continue;
       if (/\s/.test(ch)) {
         container.appendChild(document.createTextNode(ch));
@@ -166,7 +194,7 @@ export function CipherText({ text, ref }: { text: string; ref?: Ref<CipherTextHa
       orig.textContent = ch; // 原始字符占位
       const glyph = document.createElement('span');
       glyph.className = 'cipher-glyph';
-      glyph.textContent = randGlyph(ch); // 密文字符
+      glyph.textContent = cipherGlyph; // 密文字符（按文字确定性生成）
       span.appendChild(orig);
       span.appendChild(glyph);
       container.appendChild(span);
