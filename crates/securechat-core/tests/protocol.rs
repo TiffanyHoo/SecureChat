@@ -5,7 +5,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use securechat_core::protocol::{
     decode_frame, read_frame, write_frame, ChatMessage, Frame, FrameType, OverMessage,
-    ProfileMessage, RecallMessage, HEADER_SIZE, MAX_PAYLOAD_SIZE,
+    PresenceMessage, ProfileMessage, RecallMessage, HEADER_SIZE, MAX_PAYLOAD_SIZE,
 };
 use securechat_core::{
     candidate_host_ips, create_room_code, generate_psk, parse_room_code, psk_to_text,
@@ -67,7 +67,8 @@ fn invalid_frames_are_rejected() {
         bytes[4] = FrameType::Data as u8;
         assert!(matches!(decode_frame(&bytes), Err(Error::InvalidFrame(_))));
     }
-    for frame_type in [0_u8, 17, 255] {
+    // 17 已被 Presence 占用，仍是非法的未知帧类型
+    for frame_type in [0_u8, 18, 255] {
         let mut bytes = vec![0_u8; HEADER_SIZE];
         bytes[..4].copy_from_slice(&(HEADER_SIZE as u32).to_be_bytes());
         bytes[4] = frame_type;
@@ -148,6 +149,21 @@ fn recall_frame_type_and_payload_round_trip() {
         })
         .unwrap(),
         r#"{"uid":"uid-1"}"#
+    );
+}
+
+#[test]
+fn presence_frame_type_and_payload_round_trip() {
+    assert_eq!(u8::from(FrameType::Presence), 17);
+    assert_eq!(FrameType::try_from(17).unwrap(), FrameType::Presence);
+    assert_eq!(
+        serde_json::to_string(&PresenceMessage { focused: true }).unwrap(),
+        r#"{"focused":true}"#
+    );
+    assert!(
+        !serde_json::from_slice::<PresenceMessage>(br#"{"focused":false}"#)
+            .unwrap()
+            .focused
     );
 }
 

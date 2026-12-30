@@ -345,6 +345,45 @@ export function useSession() {
     return () => clearTimeout(timer);
   }, [state.peerTyping, dispatch]);
 
+  // 窗口焦点状态：本端窗口获得 / 失去焦点时通知对端，对端据此点亮或调暗状态灯；
+  // 对端未声明能力时不发帧，避免旧版对端因未知帧类型断开
+  const focusedRef = useRef(document.hasFocus());
+  const sendPresence = useCallback(async () => {
+    const current = stateRef.current;
+    if (current.sessionId === null || !isConnected(current)) return;
+    if (!current.peerSupportsPresence) return;
+    await api.sendPresence(current.sessionId, focusedRef.current).catch(() => undefined);
+  }, []);
+
+  useEffect(() => {
+    const onFocus = () => {
+      focusedRef.current = true;
+      void sendPresence();
+    };
+    const onBlur = () => {
+      focusedRef.current = false;
+      void sendPresence();
+    };
+    // 窗口隐藏到托盘时部分环境不触发 blur，按可见性补齐
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') onBlur();
+    };
+    window.addEventListener('focus', onFocus);
+    window.addEventListener('blur', onBlur);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      window.removeEventListener('blur', onBlur);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [sendPresence]);
+
+  // 会话建立或得知对端支持后，立即同步一次当前焦点状态
+  const connected = isConnected(state);
+  useEffect(() => {
+    if (connected && state.peerSupportsPresence) void sendPresence();
+  }, [connected, state.peerSupportsPresence, sendPresence]);
+
   // 解读 / 已读回执：鼠标移到对端消息上（开始解读）即回执“解读中”，只要鼠标还停在消息上就一直是“解读中”。
   // 鼠标移开且累计停留满 READ_DWELL_MS 才回执“已读”；停留不足就移开的，从首次移入时起算满 READ_DWELL_MS 后再回执。
   // 不再以窗口焦点判定已读，避免后台积累的消息在窗口恢复时被一次性标为已读。

@@ -41,6 +41,7 @@ pub fn run() {
             commands::send_over,
             commands::set_receipts_enabled,
             commands::send_typing,
+            commands::send_presence,
             commands::send_receipt,
             link_preview::fetch_link_preview,
             link_preview::fetch_link_preview_image,

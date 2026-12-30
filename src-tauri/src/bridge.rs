@@ -135,6 +135,7 @@ fn convert(event: ConnectionEvent, attachments: &AttachmentStore) -> (&'static s
             recall_unknown,
             supports_receipt,
             supports_typing,
+            supports_presence,
             ..
         } => (
             "peer-name",
@@ -145,12 +146,14 @@ fn convert(event: ConnectionEvent, attachments: &AttachmentStore) -> (&'static s
                 "recallUnknown": recall_unknown,
                 "supportsReceipt": supports_receipt,
                 "supportsTyping": supports_typing,
+                "supportsPresence": supports_presence,
             }),
         ),
         ConnectionEvent::Receipt { uids, kind } => {
             ("receipt", json!({ "uids": uids, "kind": kind }))
         }
         ConnectionEvent::Typing { active } => ("typing", json!({ "active": active })),
+        ConnectionEvent::Presence { focused } => ("presence", json!({ "focused": focused })),
         ConnectionEvent::KeyRotated {
             epoch,
             fingerprint,
@@ -319,12 +322,14 @@ mod tests {
                 supports_file: true,
                 supports_receipt: true,
                 supports_typing: true,
+                supports_presence: true,
             },
             &store(),
         );
         assert_eq!(kind, "peer-name");
         assert_eq!(payload["supportsRecall"], json!(true));
         assert_eq!(payload["recallUnknown"], json!(false));
+        assert_eq!(payload["supportsPresence"], json!(true));
     }
 
     #[test]

@@ -133,6 +133,10 @@ export interface SessionState {
   peerSupportsReceipt: boolean;
   /** 对端是否声明支持输入状态指示；旧版对端为 false（issue #25） */
   peerSupportsTyping: boolean;
+  /** 对端是否声明支持窗口焦点状态；旧版对端为 false */
+  peerSupportsPresence: boolean;
+  /** 对端窗口是否在前台；对端未告知（旧版或尚未收到焦点帧）时为 null */
+  peerFocused: boolean | null;
   /** 本端偏好：是否发送回执并展示消息状态 */
   receiptsEnabled: boolean;
   /** 本端偏好：是否发送输入状态 */
@@ -199,6 +203,8 @@ export const initialSessionState: SessionState = {
   ...loadPrefs(),
   peerSupportsReceipt: false,
   peerSupportsTyping: false,
+  peerSupportsPresence: false,
+  peerFocused: null,
   peerTyping: false,
   unreadPeerUids: [],
   epoch: 0,
@@ -354,6 +360,7 @@ const applySnapshot = (state: SessionState, snapshot: SessionSnapshot): SessionS
     peerSupportsFile: state.peerSupportsFile,
     peerSupportsReceipt: snapshot.peerSupportsReceipt,
     peerSupportsTyping: snapshot.peerSupportsTyping,
+    peerSupportsPresence: snapshot.peerSupportsPresence,
     epoch: snapshot.epoch,
     fingerprint: snapshot.fingerprint,
     nextRotationUnixMs: snapshot.nextRotationUnixMs,
@@ -437,6 +444,8 @@ const applyEvent = (state: SessionState, event: SessionEvent): SessionState => {
     }
     case 'typing':
       return { ...current, peerTyping: event.payload.active };
+    case 'presence':
+      return { ...current, peerFocused: event.payload.focused };
     case 'reaction':
       return {
         ...current,
@@ -464,6 +473,7 @@ const applyEvent = (state: SessionState, event: SessionEvent): SessionState => {
         peerSupportsFile: event.payload.supportsFile === true,
         peerSupportsReceipt: event.payload.supportsReceipt === true,
         peerSupportsTyping: event.payload.supportsTyping === true,
+        peerSupportsPresence: event.payload.supportsPresence === true,
       };
     case 'key-rotated':
       return {
@@ -583,6 +593,7 @@ const applyEvent = (state: SessionState, event: SessionEvent): SessionState => {
         generatedCode: '',
         recallConfirmUid: null,
         peerTyping: false,
+        peerFocused: null,
         unreadPeerUids: [],
         overPhase: 'idle',
         overEnding: false,
@@ -831,6 +842,7 @@ export function sessionReducer(state: SessionState, action: SessionAction): Sess
         generatedCode: '',
         nextRotationUnixMs: null,
         peerTyping: false,
+        peerFocused: null,
         unreadPeerUids: [],
         overPhase: 'idle',
         overEnding: false,

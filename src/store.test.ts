@@ -68,6 +68,7 @@ describe('sessionReducer', () => {
         peerRecallUnknown: false,
         peerSupportsReceipt: false,
         peerSupportsTyping: false,
+        peerSupportsPresence: false,
         ...payload,
       },
     });
@@ -197,6 +198,33 @@ describe('sessionReducer', () => {
     });
     expect(state.peerTyping).toBe(false);
     expect(state.unreadPeerUids).toEqual([]);
+  });
+
+  it('记录对端窗口焦点状态，断开后回到未知（状态灯）', () => {
+    let state: SessionState = { ...started(), connectionState: 'established' };
+    expect(state.peerFocused).toBeNull();
+
+    state = sessionReducer(state, {
+      type: 'event',
+      event: event(1, 'peer-name', { name: '对方', supportsRecall: true, supportsPresence: true } as never),
+    });
+    expect(state.peerSupportsPresence).toBe(true);
+    state = sessionReducer(state, {
+      type: 'event',
+      event: event(2, 'presence', { focused: true } as never),
+    });
+    expect(state.peerFocused).toBe(true);
+    state = sessionReducer(state, {
+      type: 'event',
+      event: event(3, 'presence', { focused: false } as never),
+    });
+    expect(state.peerFocused).toBe(false);
+
+    state = sessionReducer(state, {
+      type: 'event',
+      event: event(4, 'disconnected', { reason: '对端断开' } as never),
+    });
+    expect(state.peerFocused).toBeNull();
   });
 
   it('密钥轮换与发起 OVER 不再插入冗余系统消息', () => {

@@ -28,6 +28,8 @@ pub enum FrameType {
     Receipt = 15,
     /// 输入状态指示（issue #25）
     Typing = 16,
+    /// 窗口焦点状态：告知对端本端窗口是否在前台
+    Presence = 17,
 }
 
 impl TryFrom<u8> for FrameType {
@@ -51,6 +53,7 @@ impl TryFrom<u8> for FrameType {
             14 => Ok(Self::Recall),
             15 => Ok(Self::Receipt),
             16 => Ok(Self::Typing),
+            17 => Ok(Self::Presence),
             _ => Err(Error::InvalidFrame(format!("unknown frame type {value}"))),
         }
     }
@@ -204,6 +207,8 @@ pub const FILE_RECALL_ENABLED: bool = true;
 pub const FEATURE_RECEIPT: &str = "receipt";
 /// 输入状态指示能力（issue #25）；旧版收到帧类型 16 会中止会话
 pub const FEATURE_TYPING: &str = "typing";
+/// 窗口焦点状态能力；旧版收到帧类型 17 会中止会话
+pub const FEATURE_PRESENCE: &str = "presence";
 
 /// 回执载荷：只含消息标识与回执类型，不含任何消息正文
 #[derive(Debug, Serialize, Deserialize)]
@@ -219,6 +224,13 @@ pub struct ReceiptMessage {
 #[serde(rename_all = "camelCase")]
 pub struct TypingMessage {
     pub active: bool,
+}
+
+/// 窗口焦点状态载荷
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PresenceMessage {
+    pub focused: bool,
 }
 
 /// 从该版本起支持撤回。1.9.0 已实现撤回但不会声明能力，

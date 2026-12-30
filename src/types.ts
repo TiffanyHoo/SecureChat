@@ -112,6 +112,7 @@ export interface SessionSnapshot {
   peerRecallUnknown: boolean;
   peerSupportsReceipt: boolean;
   peerSupportsTyping: boolean;
+  peerSupportsPresence: boolean;
   epoch: number;
   fingerprint: string;
   nextRotationUnixMs: number | null;
@@ -126,9 +127,10 @@ export type SessionEvent = EventEnvelope &
   (
     | { kind: 'state'; payload: StatePayload }
     | { kind: 'message'; payload: MessagePayload }
-    | { kind: 'peer-name'; payload: { name: string; supportsRecall: boolean; recallUnknown?: boolean; supportsFile?: boolean; supportsReceipt?: boolean; supportsTyping?: boolean } }
+    | { kind: 'peer-name'; payload: { name: string; supportsRecall: boolean; recallUnknown?: boolean; supportsFile?: boolean; supportsReceipt?: boolean; supportsTyping?: boolean; supportsPresence?: boolean } }
     | { kind: 'receipt'; payload: ReceiptPayload }
     | { kind: 'typing'; payload: { active: boolean } }
+    | { kind: 'presence'; payload: { focused: boolean } }
     | { kind: 'key-rotated'; payload: KeyPayload }
     | { kind: 'over'; payload: { kind: OverKind } }
     | { kind: 'reaction'; payload: { uid: string; reaction: string } }

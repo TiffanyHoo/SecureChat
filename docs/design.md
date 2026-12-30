@@ -22,8 +22,8 @@ SChat 用于两台机器之间的秘密通话。Tauri 版采用 **React + TypeSc
 
 - 头部 9 字节，`total_len` 包含头部；载荷上限 1 MiB。
 - reader 必须完整读取头部和载荷，正确处理 TCP 半包与粘包。
-- 帧类型：`1=Hello`、`2=Confirm`、`3=Data`、`4=Profile`、`5=Rekey`、`6=Ping`、`7=Bye`、`8=RekeyRequest`、`9=Over`、`10=Reaction`、`11=AttachmentMeta`、`12=AttachmentChunk`、`13=AttachmentAbort`、`14=Recall`、`15=Receipt`、`16=Typing`。
-- Data、Profile、Ping、Rekey、RekeyRequest、Over、Reaction、Recall、Receipt、Typing 和三种 Attachment 帧在建立会话后使用对应纪元密钥保护；Hello/Confirm 用于握手，Bye 用于尽力通知断开。
+- 帧类型：`1=Hello`、`2=Confirm`、`3=Data`、`4=Profile`、`5=Rekey`、`6=Ping`、`7=Bye`、`8=RekeyRequest`、`9=Over`、`10=Reaction`、`11=AttachmentMeta`、`12=AttachmentChunk`、`13=AttachmentAbort`、`14=Recall`、`15=Receipt`、`16=Typing`、`17=Presence`。
+- Data、Profile、Ping、Rekey、RekeyRequest、Over、Reaction、Recall、Receipt、Typing、Presence 和三种 Attachment 帧在建立会话后使用对应纪元密钥保护；Hello/Confirm 用于握手，Bye 用于尽力通知断开。
 - 协议版本为 2；Hello 的版本字节和 HKDF info（`SecureChat/v2/epoch{n}`）一起切换，不兼容 v1。
 
 ### 房间码
@@ -68,7 +68,7 @@ A（连接方）                                      B（监听方）
 - Confirm MAC = `HMAC(confirmKey, transcript ‖ role)`，role 为 1（A）或 2（B），并恒时校验。
 - PSK 错误或中间人无法生成有效 Confirm；握手整体 10 秒超时。
 - 双方各生成 8 字节 tiebreak，用于 Rekey 碰撞仲裁。
-- 显示名只在握手完成后通过加密 Profile JSON `{name: "...", features?: [...]}` 传输，`features` 为能力声明（如 `recall`、`receipt`、`typing`）。
+- 显示名只在握手完成后通过加密 Profile JSON `{name: "...", features?: [...]}` 传输，`features` 为能力声明（如 `recall`、`receipt`、`typing`、`presence`）。
 
 ### 消息加密
 
@@ -132,6 +132,12 @@ OVER 使用加密帧类型 9，载荷 `{kind}` 支持：
 - 接收端只接受本端发送过的消息标识，其它标识静默忽略；撤回或断开后清空本端的标识集合，旧会话的回执不影响新会话。
 - 输入状态：输入非空内容时最多每 3 秒通知一次“正在输入”；清空输入框、发送消息、窗口失焦或断开时通知停止。对端展示“对方正在输入…”，收到对端消息、断开或 5 秒无后续帧时消失；Rust 侧对“开始输入”帧限频为每秒一次，“停止输入”帧始终生效。
 - 两项功能可在界面“设置”中分别关闭，偏好只保存在本机；关闭回执后本端不发送回执，也不再展示自己消息的状态。
+
+### 窗口焦点状态
+
+- 依赖 Profile 中的 `presence` 能力声明；对端未声明时本端不发送帧类型 17，避免旧版客户端按非法帧中止会话。
+- 本端窗口获得或失去焦点（含隐藏到托盘）时发送 `{"focused": true|false}`，会话建立或得知对端支持能力后立即同步一次当前状态；帧只含焦点状态，不含任何内容。
+- 对端的顶部状态灯据此显示：对端窗口在前台时亮绿色并有水波涟漪，失焦时暗绿色静止；对端未声明能力或尚未收到焦点帧时显示亮绿色静止。断开后状态清空，不影响下一次会话。
 
 ## Tauri 桥接与桌面生命周期
 

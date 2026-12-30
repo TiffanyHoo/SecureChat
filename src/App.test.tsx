@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
   rekeyNow: vi.fn(),
   sendOver: vi.fn(),
   sendTyping: vi.fn().mockResolvedValue(undefined),
+  sendPresence: vi.fn().mockResolvedValue(undefined),
   sendReceipt: vi.fn().mockResolvedValue(undefined),
   setReceiptsEnabled: vi.fn().mockResolvedValue(undefined),
   eventHandler: undefined as ((event: SessionEvent) => void) | undefined,
@@ -40,6 +41,7 @@ vi.mock('./api', () => ({
   rekeyNow: mocks.rekeyNow,
   sendOver: mocks.sendOver,
   sendTyping: mocks.sendTyping,
+  sendPresence: mocks.sendPresence,
   sendReceipt: mocks.sendReceipt,
   setReceiptsEnabled: mocks.setReceiptsEnabled,
   onSessionEvent: mocks.onSessionEvent,
@@ -58,6 +60,7 @@ const emptySnapshot: SessionSnapshot = {
   peerRecallUnknown: false,
   peerSupportsReceipt: false,
   peerSupportsTyping: false,
+  peerSupportsPresence: false,
   epoch: 0,
   fingerprint: '',
   nextRotationUnixMs: null,
@@ -271,6 +274,51 @@ const stateEvent = (seq: number, state: 'listening' | 'handshaking' | 'establish
     expect(screen.queryByRole('region', { name: 'OVER 通话确认' })).not.toBeInTheDocument();
     expect(mocks.disconnect).not.toHaveBeenCalled();
     expect(input).toBeEnabled();
+  });
+
+  it('对端支持焦点状态时，本端窗口焦点变化同步给对端，状态灯随之切换', async () => {
+    await enterEstablishedChat();
+    // 对端尚未声明能力：不发帧
+    fireEvent.blur(window);
+    fireEvent.focus(window);
+    expect(mocks.sendPresence).not.toHaveBeenCalled();
+
+    const light = document.querySelector<HTMLElement>('[aria-hidden].relative.inline-flex span');
+    // 状态未知：亮绿静止
+    expect(light).toHaveClass('bg-emerald-500');
+    expect(light).not.toHaveClass('dark:bg-emerald-600');
+
+    act(() => {
+      mocks.eventHandler?.({
+        sessionId: 1,
+        seq: 2,
+        kind: 'peer-name',
+        payload: { name: '对方', supportsRecall: true, supportsPresence: true },
+      });
+    });
+    // 得知对端支持后立即同步一次当前焦点
+    await waitFor(() => expect(mocks.sendPresence).toHaveBeenCalledWith(1, true));
+
+    fireEvent.blur(window);
+    await waitFor(() => expect(mocks.sendPresence).toHaveBeenCalledWith(1, false));
+    fireEvent.focus(window);
+    await waitFor(() => expect(mocks.sendPresence).toHaveBeenLastCalledWith(1, true));
+
+    // 对端失焦：暗绿静止、没有涟漪；对端聚焦：亮绿并有涟漪
+    act(() => {
+      mocks.eventHandler?.({ sessionId: 1, seq: 3, kind: 'presence', payload: { focused: false } });
+    });
+    expect(light).toHaveClass('bg-emerald-800');
+    expect(light).not.toHaveClass('bg-emerald-500');
+    expect(document.querySelector('.border-emerald-400')).not.toBeInTheDocument();
+
+    act(() => {
+      mocks.eventHandler?.({ sessionId: 1, seq: 4, kind: 'presence', payload: { focused: true } });
+    });
+    expect(light).toHaveClass('bg-emerald-500');
+    expect(document.querySelectorAll('.border-emerald-400')).toHaveLength(1);
+    // 连接前琥珀色灯的呼吸动画不能残留 opacity，否则两侧灯亮度随机不一致
+    await waitFor(() => expect(light!.style.opacity).toBe('1'));
   });
 
   it('回车发送，Shift/Alt+Enter 只换行不发送且保留多行内容', async () => {

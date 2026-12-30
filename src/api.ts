@@ -73,6 +73,9 @@ export const sendOver = (sessionId: number, kind: OverKind) =>
 /** 通知对端本端输入状态，issue #25 */
 export const sendTyping = (sessionId: number, active: boolean) =>
   invoke<void>('send_typing', { sessionId, active });
+/** 通知对端本端窗口是否在前台 */
+export const sendPresence = (sessionId: number, focused: boolean) =>
+  invoke<void>('send_presence', { sessionId, focused });
 /** 发送送达 / 解读中 / 已读回执，载荷只含消息 uid，issue #25 */
 export const sendReceipt = (sessionId: number, kind: 'delivered' | 'reading' | 'read', uids: string[]) =>
   invoke<void>('send_receipt', { sessionId, kind, uids });

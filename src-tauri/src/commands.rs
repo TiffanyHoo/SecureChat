@@ -109,6 +109,7 @@ pub struct SessionSnapshot {
     peer_recall_unknown: bool,
     peer_supports_receipt: bool,
     peer_supports_typing: bool,
+    peer_supports_presence: bool,
     epoch: u32,
     fingerprint: String,
     next_rotation_unix_ms: Option<i64>,
@@ -126,6 +127,7 @@ impl Default for SessionSnapshot {
             peer_recall_unknown: false,
             peer_supports_receipt: false,
             peer_supports_typing: false,
+            peer_supports_presence: false,
             epoch: 0,
             fingerprint: String::new(),
             next_rotation_unix_ms: None,
@@ -260,6 +262,7 @@ pub fn get_snapshot(state: State<'_, AppState>) -> SessionSnapshot {
         peer_recall_unknown: snapshot.peer_recall_unknown,
         peer_supports_receipt: snapshot.peer_supports_receipt,
         peer_supports_typing: snapshot.peer_supports_typing,
+        peer_supports_presence: snapshot.peer_supports_presence,
         epoch: snapshot.epoch,
         fingerprint: snapshot.fingerprint,
         next_rotation_unix_ms: snapshot.next_rotation_unix_ms,
@@ -589,6 +592,21 @@ pub async fn send_typing(
     session
         .connection
         .send_typing(active)
+        .await
+        .map_err(to_message)
+}
+
+/// 通知对端本端窗口是否在前台
+#[tauri::command]
+pub async fn send_presence(
+    state: State<'_, AppState>,
+    session_id: u64,
+    focused: bool,
+) -> Result<(), String> {
+    let session = state.get(session_id)?;
+    session
+        .connection
+        .send_presence(focused)
         .await
         .map_err(to_message)
 }

@@ -30,12 +30,20 @@ export const chipExit: Transition = {
   ease: 'easeOut',
 };
 
-/** 已连接状态灯：柔和波纹扩散 */
-export const statusRipple: Transition = {
-  duration: 1.45,
-  ease: 'easeOut',
-  repeat: Infinity,
-  repeatDelay: 0.4,
+/** 对端在前台的状态灯：水波——一圈涟漪从灯边缘由粗变细向外散开并淡出，停顿片刻后重复 */
+export const statusRipple = {
+  transition: {
+    duration: 2,
+    ease: [0.2, 0.6, 0.3, 1],
+    repeat: Infinity,
+    // 扩散段 / 停顿段的时间位置
+    times: [0, 0.55, 1],
+  } as Transition,
+  /** 涟漪环相对状态灯的放大倍数；停顿期间保持在外圈且不可见 */
+  scale: [1, 3, 3],
+  opacity: [0.6, 0, 0],
+  /** 涟漪环边框由粗变细 */
+  borderWidth: ['1.8px', '1px', '1px'],
 };
 
 /** 状态呼吸脉冲（等待/OVER 已发出）：柔和循环 */

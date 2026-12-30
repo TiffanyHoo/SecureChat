@@ -29,8 +29,9 @@ use crate::crypto::{
 use crate::diag::{self, DiagLevel};
 use crate::protocol::{
     read_frame, recall_support, write_frame, ChatMessage, Frame, FrameType, OverMessage,
-    ProfileMessage, ReactionMessage, RecallMessage, RecallSupport, ReceiptMessage, TypingMessage,
-    FEATURE_FILE, FEATURE_RECALL, FEATURE_RECEIPT, FEATURE_TYPING, FILE_RECALL_ENABLED,
+    PresenceMessage, ProfileMessage, ReactionMessage, RecallMessage, RecallSupport, ReceiptMessage,
+    TypingMessage, FEATURE_FILE, FEATURE_PRESENCE, FEATURE_RECALL, FEATURE_RECEIPT, FEATURE_TYPING,
+    FILE_RECALL_ENABLED,
 };
 use crate::{Error, Result};
 
@@ -125,6 +126,8 @@ pub enum ConnectionEvent {
         supports_receipt: bool,
         /// 对端是否声明支持输入状态指示（issue #25）
         supports_typing: bool,
+        /// 对端是否声明支持窗口焦点状态
+        supports_presence: bool,
     },
     /// 对端发来的回执；`uids` 仅含本端发送过的消息标识（issue #25）
     Receipt {
@@ -135,6 +138,10 @@ pub enum ConnectionEvent {
     /// 对端输入状态变化（issue #25）
     Typing {
         active: bool,
+    },
+    /// 对端窗口焦点变化
+    Presence {
+        focused: bool,
     },
     KeyRotated {
         epoch: u32,
@@ -209,6 +216,8 @@ pub struct ConnectionSnapshot {
     pub peer_supports_receipt: bool,
     /// 对端通过 Profile 声明支持输入状态指示；未声明时为 false，此时不发送输入状态帧
     pub peer_supports_typing: bool,
+    /// 对端通过 Profile 声明支持窗口焦点状态；未声明时为 false，此时不发送焦点状态帧
+    pub peer_supports_presence: bool,
 }
 
 impl ConnectionSnapshot {
@@ -225,6 +234,7 @@ impl ConnectionSnapshot {
             peer_supports_file: false,
             peer_supports_receipt: false,
             peer_supports_typing: false,
+            peer_supports_presence: false,
         }
     }
 }
@@ -280,6 +290,11 @@ enum Command {
     /// 发送输入状态（issue #25）
     SendTyping {
         active: bool,
+        response: Response,
+    },
+    /// 发送本端窗口焦点状态
+    SendPresence {
+        focused: bool,
         response: Response,
     },
     /// 发送送达 / 已读回执（issue #25）
@@ -576,6 +591,12 @@ impl SecureConnection {
             .await
     }
 
+    /// 通知对端本端窗口是否在前台；对端未声明 `presence` 能力时不发送任何帧
+    pub async fn send_presence(&self, focused: bool) -> Result<()> {
+        self.respond(|response| Command::SendPresence { focused, response })
+            .await
+    }
+
     /// 发送送达或已读回执；对端未声明 `receipt` 能力时不发送任何帧
     pub async fn send_receipt(&self, kind: impl Into<String>, uids: Vec<String>) -> Result<()> {
         self.respond(|response| Command::SendReceipt {
@@ -804,6 +825,8 @@ struct Actor {
     peer_typing: bool,
     /// 对端最近一次输入状态帧的时刻，用于限制处理频率
     peer_typing_at: Option<Instant>,
+    /// 对端最近一次告知的窗口焦点状态；尚未收到焦点帧时为 None
+    peer_focused: Option<bool>,
     rekey: Option<RekeyState>,
     last_receive: Instant,
     last_send: Instant,
@@ -847,6 +870,7 @@ impl Actor {
             receipts_enabled: true,
             peer_typing: false,
             peer_typing_at: None,
+            peer_focused: None,
             rekey: None,
             last_receive: Instant::now(),
             last_send: Instant::now(),
@@ -964,6 +988,7 @@ impl Actor {
             | Some(Command::CancelAttachment { response, .. })
             | Some(Command::SetDisplayName { response, .. })
             | Some(Command::SendTyping { response, .. })
+            | Some(Command::SendPresence { response, .. })
             | Some(Command::SendReceipt { response, .. })
             | Some(Command::Rekey { response }) => {
                 let _ = response.send(Err(Error::NotEstablished));
@@ -1181,6 +1206,15 @@ impl Actor {
                 };
                 let _ = response.send(result);
             }
+            Some(Command::SendPresence { focused, response }) => {
+                let result = if self.peer_supports_presence() {
+                    self.send_json(FrameType::Presence, &PresenceMessage { focused })
+                        .await
+                } else {
+                    Ok(())
+                };
+                let _ = response.send(result);
+            }
             Some(Command::SendReceipt {
                 kind,
                 uids,
@@ -1240,6 +1274,10 @@ impl Actor {
         self.peer_features.iter().any(|f| f == FEATURE_TYPING)
     }
 
+    fn peer_supports_presence(&self) -> bool {
+        self.peer_features.iter().any(|f| f == FEATURE_PRESENCE)
+    }
+
     /// 序列化并加密发送一个 JSON 载荷
     async fn send_json<T: Serialize>(&mut self, frame_type: FrameType, message: &T) -> Result<()> {
         let payload =
@@ -1258,6 +1296,7 @@ impl Actor {
                     FEATURE_FILE.to_string(),
                     FEATURE_RECEIPT.to_string(),
                     FEATURE_TYPING.to_string(),
+                    FEATURE_PRESENCE.to_string(),
                 ],
                 app_version: Some(env!("CARGO_PKG_VERSION").to_string()),
             },
@@ -1308,6 +1347,7 @@ impl Actor {
                 let peer_supports_file = profile.features.iter().any(|f| f == FEATURE_FILE);
                 let peer_supports_receipt = profile.features.iter().any(|f| f == FEATURE_RECEIPT);
                 let peer_supports_typing = profile.features.iter().any(|f| f == FEATURE_TYPING);
+                let peer_supports_presence = profile.features.iter().any(|f| f == FEATURE_PRESENCE);
                 self.peer_features = profile.features;
                 self.peer_app_version = profile.app_version;
                 update_snapshot(&self.snapshot, |snapshot| {
@@ -1316,6 +1356,7 @@ impl Actor {
                     snapshot.peer_supports_file = peer_supports_file;
                     snapshot.peer_supports_receipt = peer_supports_receipt;
                     snapshot.peer_supports_typing = peer_supports_typing;
+                    snapshot.peer_supports_presence = peer_supports_presence;
                 });
                 if profile.name.is_empty() {
                     return Ok(None);
@@ -1331,6 +1372,7 @@ impl Actor {
                     supports_file: peer_supports_file,
                     supports_receipt: peer_supports_receipt,
                     supports_typing: peer_supports_typing,
+                    supports_presence: peer_supports_presence,
                 });
             }
             // 回执只接受本端发送过的消息标识，其余静默忽略（issue #25）
@@ -1369,6 +1411,20 @@ impl Actor {
                 self.peer_typing = typing.active;
                 let _ = self.events.send(ConnectionEvent::Typing {
                     active: typing.active,
+                });
+            }
+            FrameType::Presence => {
+                let plaintext = self.decrypt_incoming(&frame)?;
+                let Ok(presence) = serde_json::from_slice::<PresenceMessage>(&plaintext) else {
+                    return Ok(None);
+                };
+                // 焦点状态是电平信号：与上次相同则不重复通知
+                if self.peer_focused == Some(presence.focused) {
+                    return Ok(None);
+                }
+                self.peer_focused = Some(presence.focused);
+                let _ = self.events.send(ConnectionEvent::Presence {
+                    focused: presence.focused,
                 });
             }
             FrameType::Rekey => self.handle_rekey(frame).await?,
@@ -2298,6 +2354,7 @@ impl Actor {
         self.outbound_uids.clear();
         self.peer_typing = false;
         self.peer_typing_at = None;
+        self.peer_focused = None;
         self.cleanup_temp_files().await;
         self.keys = None;
         self.previous_recv_keys = None;
@@ -2660,6 +2717,93 @@ mod tests {
                 "typing:false".to_string(),
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn presence_frames_require_peer_capability_and_ignore_repeated_state() {
+        let (mut actor, mut events) = test_actor_with_events();
+        let (_peer_write, mut peer_read) = attach_writer_and_peer(&mut actor).await;
+
+        // 对端尚未声明能力：不发送任何帧，旧版对端不会因未知帧类型断开
+        actor
+            .handle_command(Some(Command::SendPresence {
+                focused: true,
+                response: oneshot::channel().0,
+            }))
+            .await
+            .unwrap();
+        assert!(
+            next_wire_frame(&mut peer_read).await.unwrap().is_none(),
+            "未声明能力时不应发出任何帧"
+        );
+
+        actor
+            .handle_frame(sealed(
+                &actor,
+                FrameType::Profile,
+                1,
+                br#"{"name":"peer","features":["presence"]}"#,
+            ))
+            .await
+            .unwrap();
+        assert!(actor.snapshot.read().unwrap().peer_supports_presence);
+
+        // 声明能力后：焦点状态帧正常发出，载荷只含焦点状态
+        actor
+            .handle_command(Some(Command::SendPresence {
+                focused: true,
+                response: oneshot::channel().0,
+            }))
+            .await
+            .unwrap();
+        let frame = next_wire_frame(&mut peer_read)
+            .await
+            .unwrap()
+            .expect("presence frame");
+        assert_eq!(frame.frame_type, FrameType::Presence);
+        assert_eq!(outgoing_plaintext(&actor, &frame), r#"{"focused":true}"#);
+
+        // 与上次相同的焦点状态不重复产生事件，变化时才通知
+        actor
+            .handle_frame(sealed(
+                &actor,
+                FrameType::Presence,
+                2,
+                br#"{"focused":true}"#,
+            ))
+            .await
+            .unwrap();
+        actor
+            .handle_frame(sealed(
+                &actor,
+                FrameType::Presence,
+                3,
+                br#"{"focused":true}"#,
+            ))
+            .await
+            .unwrap();
+        actor
+            .handle_frame(sealed(
+                &actor,
+                FrameType::Presence,
+                4,
+                br#"{"focused":false}"#,
+            ))
+            .await
+            .unwrap();
+
+        let mut kinds = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            // Profile 带来的昵称事件与本测试无关
+            if matches!(event, ConnectionEvent::PeerName { .. }) {
+                continue;
+            }
+            kinds.push(match event {
+                ConnectionEvent::Presence { focused } => format!("presence:{focused}"),
+                other => format!("{other:?}"),
+            });
+        }
+        assert_eq!(kinds, ["presence:true", "presence:false"]);
     }
 
     #[tokio::test]

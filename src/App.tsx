@@ -6,7 +6,13 @@ import { MessageList } from './components/MessageList';
 import { NameSetup, loadDisplayName, saveDisplayName } from './components/NameSetup';
 import { useSession } from './hooks/useSession';
 import { buttonSecondary, buttonText, headerButtonOver, headerButtonSecondary } from './ui/ui';
-import { breathPulse, sendTransferMotion, springEnter, springPop, statusRipple } from './ui/motion';
+import {
+  breathPulse,
+  sendTransferMotion,
+  springEnter,
+  springPop,
+  statusRipple,
+} from './ui/motion';
 import { playSendTransfer, type SendTransferOrigin } from './ui/sendTransfer';
 import { isConnected, isBusy, quoteSummary } from './store';
 
@@ -300,25 +306,37 @@ export default function App() {
       <h1 className="sr-only">SChat</h1>
       <header className="z-10 flex items-center justify-between gap-3 border-b border-line bg-surface/90 px-4 py-2 backdrop-blur">
         <div className="flex min-w-0 items-center gap-2.5">
-          <motion.span
+          <span
             aria-hidden
-            className={`relative inline-flex size-2.5 shrink-0 rounded-full ${
-              connected
-                ? 'bg-emerald-500 shadow-[0_0_0_3px_rgba(16,185,129,0.18)]'
-                : 'bg-amber-400'
-            }`}
-            animate={connected ? undefined : { opacity: [1, 0.35, 1] }}
-            transition={connected ? undefined : breathPulse}
+            className="relative inline-flex size-2.5 shrink-0 items-center justify-center"
           >
-            {connected && (
+            {/* 对端窗口在前台时一圈水波由粗变细向外散开，停顿后重复；失焦或状态未知时不扩散 */}
+            {connected && session.peerFocused === true && (
               <motion.span
-                className="absolute inset-0 rounded-full bg-emerald-500"
-                initial={{ scale: 1, opacity: 0.45 }}
-                animate={{ scale: 2.6, opacity: 0 }}
-                transition={statusRipple}
+                className="pointer-events-none absolute inset-0 rounded-full border-solid border-emerald-400 motion-reduce:hidden"
+                initial={false}
+                animate={{
+                  scale: statusRipple.scale,
+                  opacity: statusRipple.opacity,
+                  borderWidth: statusRipple.borderWidth,
+                }}
+                transition={statusRipple.transition}
               />
             )}
-          </motion.span>
+            {/* 连接前琥珀色灯做呼吸动画；连接后 opacity 必须显式回到 1，
+                否则会停留在呼吸被打断那一帧的随机值，两侧灯的亮度就会不一致 */}
+            <motion.span
+              className={`size-2.5 rounded-full motion-safe:transition-colors motion-safe:duration-300 ${
+                !connected
+                  ? 'bg-amber-400'
+                  : session.peerFocused === false
+                    ? 'bg-emerald-800 dark:bg-emerald-600'
+                    : 'bg-emerald-500 shadow-[0_0_0_3px_rgba(16,185,129,0.18)]'
+              }`}
+              animate={!connected ? { opacity: [1, 0.35, 1] } : { scale: 1, opacity: 1 }}
+              transition={!connected ? breathPulse : undefined}
+            />
+          </span>
           <p className="m-0 truncate text-sm font-semibold leading-tight" aria-label="当前通话对象">
             {headerTitle}
           </p>
