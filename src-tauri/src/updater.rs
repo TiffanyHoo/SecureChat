@@ -80,8 +80,10 @@ pub fn spawn_startup_check(app: AppHandle) {
     });
 }
 
-/// 托盘菜单「检查更新」入口。
+/// 托盘菜单「检查更新」入口。窗口可能正隐藏在托盘或被其它窗口遮挡，
+/// 先唤起主窗口，让用户看到检查进度与结果弹窗。
 pub fn check_manually(app: AppHandle) {
+    crate::desktop::show_main_window(&app);
     tauri::async_runtime::spawn(async move {
         check(&app, true).await;
     });
@@ -109,6 +111,8 @@ async fn check(app: &AppHandle, manual: bool) {
             status.current_version = Some(update.current_version.clone());
             status.notes = update.body.clone();
             emit(app, status);
+            // 发现新版本时弹窗只显示在页面内，窗口若隐藏在托盘或位于后台用户看不到，需一并唤起
+            crate::desktop::show_main_window(app);
         }
         // 静默检查时无更新不打扰用户；手动检查需要给出「已是最新」的反馈
         Ok(None) => {
