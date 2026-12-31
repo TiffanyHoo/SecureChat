@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -12,7 +12,6 @@ use tauri_plugin_notification::NotificationExt;
 
 const BASE_TITLE: &str = "SChat";
 static UNREAD: AtomicU32 = AtomicU32::new(0);
-static TRAY_TIP_SHOWN: AtomicBool = AtomicBool::new(false);
 
 /// 合并通知的等待窗口：窗口内到达的多条消息只弹一条系统通知（issue #22）
 const TOAST_DEBOUNCE: Duration = Duration::from_millis(800);
@@ -141,15 +140,6 @@ pub fn handle_window_event(window: &tauri::Window, event: &WindowEvent) {
             let _ = window.hide();
             // 主窗口隐藏到托盘后预览窗口不再有意义
             crate::preview::close(window.app_handle());
-            if !TRAY_TIP_SHOWN.swap(true, Ordering::Relaxed) {
-                let _ = window
-                    .app_handle()
-                    .notification()
-                    .builder()
-                    .title(BASE_TITLE)
-                    .body("已最小化到托盘")
-                    .show();
-            }
         }
         WindowEvent::Focused(true) => reset_notifications(window.app_handle()),
         _ => {}
@@ -223,18 +213,40 @@ pub fn notify_incoming(app: &AppHandle, sender: &str) {
     }));
 }
 
-/// 回到前台：清零未读并丢弃尚未弹出的通知，避免窗口恢复后集中补弹
+/// 回到前台：清零未读并丢弃尚未弹出的通知，避免窗口恢复后集中补弹；
+/// 同时清掉通知中心里已弹出的通知，它们在窗口可见后已无意义（issue #22）
 fn reset_notifications(app: &AppHandle) {
     UNREAD.store(0, Ordering::Relaxed);
     let mut state = lock_toast();
     state.pending = 0;
     // 线程无法中断：清零计数后它醒来时发现无事可做，直接返回
     let _ = state.timer.take();
+    clear_delivered_notifications(app);
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.set_title(BASE_TITLE);
         let _ = window.request_user_attention(None);
     }
 }
+
+/// 清除通知中心里本应用已弹出的通知。通知以配置中的 identifier 作为 AppUserModelID 弹出，
+/// 这里按同一 ID 清理，不影响其他应用。通知插件在 Windows 上不提供此能力，直接调用系统接口。
+#[cfg(windows)]
+fn clear_delivered_notifications(app: &AppHandle) {
+    use windows::core::HSTRING;
+    use windows::UI::Notifications::ToastNotificationManager;
+
+    let app_id = HSTRING::from(app.config().identifier.as_str());
+    let cleared = ToastNotificationManager::GetDefault().and_then(|manager| {
+        manager.History()?.ClearWithId(&app_id)?;
+        Ok(())
+    });
+    if let Err(error) = cleared {
+        eprintln!("failed to clear delivered notifications: {error}");
+    }
+}
+
+#[cfg(not(windows))]
+fn clear_delivered_notifications(_app: &AppHandle) {}
 
 #[cfg(windows)]
 fn play_message_sound() {

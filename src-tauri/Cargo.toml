@@ -32,4 +32,7 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-
 
 [target.'cfg(windows)'.dependencies]
 # Foundation + Cryptography：升级前用 DPAPI 加密保存会话恢复上下文（issue #47）
+# Diagnostics + WindowsAndMessaging：未读提示音与前台窗口判定
+# UI_Notifications + Data_Xml_Dom：回到窗口后清理通知中心里已弹出的通知（issue #22）
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_System_Diagnostics_Debug", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62", features = ["Data_Xml_Dom", "UI_Notifications"] }
