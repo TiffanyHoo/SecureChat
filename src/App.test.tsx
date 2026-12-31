@@ -24,6 +24,7 @@ const mocks = vi.hoisted(() => ({
   eventHandler: undefined as ((event: SessionEvent) => void) | undefined,
   onSessionEvent: vi.fn(),
   getSnapshot: vi.fn(),
+  takeSessionRestore: vi.fn(),
   writeText: vi.fn(),
 }));
 
@@ -46,6 +47,7 @@ vi.mock('./api', () => ({
   setReceiptsEnabled: mocks.setReceiptsEnabled,
   onSessionEvent: mocks.onSessionEvent,
   getSnapshot: mocks.getSnapshot,
+  takeSessionRestore: mocks.takeSessionRestore,
 }));
 
 vi.mock('@tauri-apps/plugin-clipboard-manager', () => ({ writeText: mocks.writeText }));
@@ -76,6 +78,7 @@ describe('App', () => {
       return Promise.resolve(vi.fn());
     });
     mocks.getSnapshot.mockResolvedValue(emptySnapshot);
+    mocks.takeSessionRestore.mockResolvedValue(null);
     mocks.createRoom.mockResolvedValue({ sessionId: 1, roomCode: 'SC1-test-room' });
     mocks.sendMessage.mockResolvedValue(undefined);
     mocks.sendImage.mockResolvedValue(undefined);
@@ -535,5 +538,93 @@ const stateEvent = (seq: number, state: 'listening' | 'handshaking' | 'establish
     expect(quote).toHaveTextContent('对方');
     expect(quote).toHaveTextContent('提问');
     expect(screen.getByLabelText('回答')).toBeInTheDocument();
+  });
+
+  // 升级重启后自动回到升级前的房间（issue #47）
+  describe('升级后恢复会话', () => {
+    const restorePlan = (role: 'host' | 'join') => ({
+      role,
+      roomCode: 'SC1-restore-room',
+      displayName: '小明',
+      savedAtUnixMs: 1,
+    });
+
+    it('没有恢复上下文时不会自动创建或加入房间', async () => {
+      window.localStorage.setItem(DISPLAY_NAME_STORAGE_KEY, '小明');
+      render(<App />);
+      await waitFor(() => expect(mocks.takeSessionRestore).toHaveBeenCalledTimes(1));
+      expect(mocks.createRoom).not.toHaveBeenCalled();
+      expect(mocks.joinRoom).not.toHaveBeenCalled();
+    });
+
+    it('创建方按原房间码在同一端口重新监听', async () => {
+      window.localStorage.setItem(DISPLAY_NAME_STORAGE_KEY, '小明');
+      mocks.takeSessionRestore.mockResolvedValue(restorePlan('host'));
+      render(<App />);
+
+      await waitFor(() =>
+        expect(mocks.createRoom).toHaveBeenCalledWith({
+          displayName: '小明',
+          restoreRoomCode: 'SC1-restore-room',
+        }),
+      );
+      expect(mocks.joinRoom).not.toHaveBeenCalled();
+      expect(screen.getByText('等待对方加入…')).toBeInTheDocument();
+    });
+
+    it('加入方用原房间码重新加入，面板回填房间码以便失败后重试', async () => {
+      window.localStorage.setItem(DISPLAY_NAME_STORAGE_KEY, '小明');
+      mocks.takeSessionRestore.mockResolvedValue(restorePlan('join'));
+      mocks.joinRoom.mockResolvedValue({ sessionId: 1 });
+      render(<App />);
+
+      await waitFor(() =>
+        expect(mocks.joinRoom).toHaveBeenCalledWith({
+          roomCode: 'SC1-restore-room',
+          displayName: '小明',
+        }),
+      );
+      expect(mocks.createRoom).not.toHaveBeenCalled();
+      // 连接开始后面板暂时进入等待状态，对方不可达时回到面板，房间码应已回填
+      act(() => {
+        mocks.eventHandler?.({
+          sessionId: 1,
+          seq: 1,
+          kind: 'disconnected',
+          payload: { reason: '连接被拒绝' },
+        });
+      });
+      expect(await screen.findByLabelText('对方房间码')).toHaveValue('SC1-restore-room');
+    });
+
+    it('创建方恢复失败时在连接面板说明原因', async () => {
+      window.localStorage.setItem(DISPLAY_NAME_STORAGE_KEY, '小明');
+      mocks.takeSessionRestore.mockResolvedValue(restorePlan('host'));
+      mocks.createRoom.mockRejectedValue('端口被占用');
+      render(<App />);
+
+      expect(await screen.findByRole('status')).toHaveTextContent('恢复会话失败：端口被占用');
+    });
+
+    it('加入方恢复时对方房间已关闭，提示无法恢复而不是普通断开', async () => {
+      window.localStorage.setItem(DISPLAY_NAME_STORAGE_KEY, '小明');
+      mocks.takeSessionRestore.mockResolvedValue(restorePlan('join'));
+      mocks.joinRoom.mockResolvedValue({ sessionId: 1 });
+      render(<App />);
+      await waitFor(() => expect(mocks.joinRoom).toHaveBeenCalled());
+
+      act(() => {
+        mocks.eventHandler?.({
+          sessionId: 1,
+          seq: 1,
+          kind: 'disconnected',
+          payload: { reason: '连接被拒绝' },
+        });
+      });
+
+      expect(await screen.findByRole('status')).toHaveTextContent(
+        '无法恢复升级前的会话：对方房间已关闭',
+      );
+    });
   });
 });

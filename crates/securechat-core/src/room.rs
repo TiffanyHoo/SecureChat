@@ -30,6 +30,15 @@ pub fn psk_to_text(psk: &[u8]) -> String {
     URL_SAFE_NO_PAD.encode(psk)
 }
 
+/// 从房间码中的 PSK 文本还原出原始字节，供按原房间码重新创建房间时复用同一个 PSK
+pub fn psk_from_text(text: &str) -> Result<[u8; PSK_SIZE]> {
+    let psk = URL_SAFE_NO_PAD
+        .decode(text.trim())
+        .map_err(|_| Error::InvalidRoomCode("invalid PSK encoding".into()))?;
+    psk.try_into()
+        .map_err(|_| Error::InvalidRoomCode("PSK length is invalid".into()))
+}
+
 pub fn create_room_code(
     host: &str,
     port: u16,

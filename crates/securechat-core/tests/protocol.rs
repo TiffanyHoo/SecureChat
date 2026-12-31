@@ -8,8 +8,8 @@ use securechat_core::protocol::{
     PresenceMessage, ProfileMessage, RecallMessage, HEADER_SIZE, MAX_PAYLOAD_SIZE,
 };
 use securechat_core::{
-    candidate_host_ips, create_room_code, generate_psk, parse_room_code, psk_to_text,
-    try_parse_room_code, Error,
+    candidate_host_ips, create_room_code, generate_psk, parse_room_code, psk_from_text,
+    psk_to_text, try_parse_room_code, Error,
 };
 use tokio::io::{duplex, AsyncWriteExt};
 
@@ -204,6 +204,10 @@ fn room_code_matches_fixed_v1_base64url_vector() {
     assert_eq!(parsed.port, 9001);
     assert_eq!(parsed.rotation_minutes, 15);
     assert_eq!(parsed.psk_text, psk_to_text(&psk));
+    // 按原房间码重新创建房间（issue #47）：PSK 文本能还原出同一把密钥
+    assert_eq!(psk_from_text(&parsed.psk_text).unwrap(), psk.as_slice());
+    assert!(psk_from_text("not base64!").is_err());
+    assert!(psk_from_text(&URL_SAFE_NO_PAD.encode([1_u8; 31])).is_err());
 }
 
 #[test]

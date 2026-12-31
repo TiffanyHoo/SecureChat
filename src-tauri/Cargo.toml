@@ -31,4 +31,5 @@ zeroize = "1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "system-proxy"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_System_Diagnostics_Debug", "Win32_UI_WindowsAndMessaging"] }
+# Foundation + Cryptography：升级前用 DPAPI 加密保存会话恢复上下文（issue #47）
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_System_Diagnostics_Debug", "Win32_UI_WindowsAndMessaging"] }

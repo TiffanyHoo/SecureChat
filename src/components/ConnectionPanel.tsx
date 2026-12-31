@@ -1,6 +1,6 @@
 import type { FormEvent } from 'react';
 import { motion } from 'motion/react';
-import { isBusy, type SessionState } from '../store';
+import { initialSessionState, isBusy, type SessionState } from '../store';
 import { buttonPrimary, buttonSecondary, inputBase } from '../ui/ui';
 import { springEnter } from '../ui/motion';
 
@@ -141,12 +141,15 @@ export function ConnectionPanel({
             </button>
           )}
         </div>
+        {/* 连接尚未开始时也展示状态：创建 / 加入 / 恢复会话失败的提示不能被隐藏 */}
         <p
           className="m-0 min-h-[1.1rem] text-xs leading-normal text-ink-muted [overflow-wrap:anywhere]"
           role="status"
           aria-live="polite"
         >
-          {session.connectionState !== 'idle' ? session.status : null}
+          {session.connectionState !== 'idle' || session.status !== initialSessionState.status
+            ? session.status
+            : null}
         </p>
       </motion.form>
     </div>

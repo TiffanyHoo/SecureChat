@@ -4,8 +4,8 @@ use std::sync::{
 };
 
 use securechat_core::{
-    candidate_host_ips, create_room_code, generate_psk, parse_room_code, psk_to_text, ConnState,
-    SecureChatOptions, SecureConnection,
+    candidate_host_ips, create_room_code, generate_psk, parse_room_code, psk_from_text,
+    psk_to_text, ConnState, SecureChatOptions, SecureConnection,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State};
@@ -14,6 +14,7 @@ use zeroize::Zeroizing;
 
 use crate::attachment_store::AttachmentStore;
 use crate::bridge;
+use crate::session_restore::{self, RestorePlan, Role};
 
 #[derive(Default)]
 pub struct AppState {
@@ -26,6 +27,10 @@ pub struct Session {
     pub connection: Arc<SecureConnection>,
     pub events: Arc<EventState>,
     pub attachments: Arc<AttachmentStore>,
+    /// 进入房间时使用的显示名与房间码（创建方为生成的房间码，加入方为对方提供的房间码），
+    /// 供安装更新前保存恢复上下文（issue #47）
+    pub display_name: String,
+    pub room_code: Zeroizing<String>,
 }
 
 #[derive(Default)]
@@ -69,12 +74,45 @@ impl AppState {
     fn take(&self) -> Option<Arc<Session>> {
         lock(&self.current).take()
     }
+
+    /// 升级前保存的恢复上下文（issue #47）：仅会话仍在进行中时提供。
+    /// 创建方在监听端口，`local_port` 非空；加入方主动连接，`local_port` 为空。
+    pub(crate) fn restore_plan(&self) -> Option<RestorePlan> {
+        let session = self.current()?;
+        if matches!(
+            session.connection.state(),
+            ConnState::Idle | ConnState::Closed
+        ) {
+            return None;
+        }
+        let role = if session.connection.local_port().is_some() {
+            Role::Host
+        } else {
+            Role::Join
+        };
+        Some(RestorePlan {
+            role,
+            room_code: session.room_code.to_string(),
+            display_name: session.display_name.clone(),
+            saved_at_unix_ms: unix_ms_now(),
+        })
+    }
+}
+
+fn unix_ms_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateRoomParams {
     display_name: String,
+    /// 升级重启后恢复原房间（issue #47）：按该房间码在同一端口用同一 PSK 重新监听
+    #[serde(default)]
+    restore_room_code: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -146,18 +184,33 @@ pub async fn create_room(
         .into_iter()
         .next()
         .unwrap_or_else(|| "127.0.0.1".into());
-    let psk = Zeroizing::new(generate_psk());
+    // 恢复升级前的房间（issue #47）：沿用原房间码的端口、换钥周期与 PSK，
+    // 重新监听后房间码保持不变，对方凭原房间码即可重新加入；新建房间则由系统分配端口
+    let (psk, port, rotation_minutes) = match &params.restore_room_code {
+        Some(code) => {
+            let room = parse_room_code(code).map_err(to_message)?;
+            let psk = psk_from_text(&room.psk_text).map_err(to_message)?;
+            (Zeroizing::new(psk), room.port, room.rotation_minutes)
+        }
+        None => (
+            Zeroizing::new(generate_psk()),
+            0,
+            SecureChatOptions::default().rotation_minutes,
+        ),
+    };
     let psk_text = Zeroizing::new(psk_to_text(psk.as_slice()));
     let session_id = state.next_session_id.fetch_add(1, Ordering::Relaxed) + 1;
     let events = Arc::new(EventState::default());
     *lock(&events.status) = "房间已创建，正在监听端口，等待对方加入…".into();
     let (sender, receiver) = mpsc::unbounded_channel();
-    // 端口传 0 由操作系统自动分配空闲端口（探测），换钥时间使用默认值。
     let connection = SecureConnection::listen(
-        0,
+        port,
         psk_text.as_str(),
-        params.display_name,
-        SecureChatOptions::default(),
+        params.display_name.clone(),
+        SecureChatOptions {
+            rotation_minutes,
+            ..SecureChatOptions::default()
+        },
         sender,
     )
     .await
@@ -167,13 +220,8 @@ pub async fn create_room(
         .snapshot()
         .local_port
         .ok_or_else(|| "监听端口获取失败".to_string())?;
-    let room_code = create_room_code(
-        &host_ip,
-        port,
-        SecureChatOptions::default().rotation_minutes,
-        psk.as_slice(),
-    )
-    .map_err(to_message)?;
+    let room_code =
+        create_room_code(&host_ip, port, rotation_minutes, psk.as_slice()).map_err(to_message)?;
     *lock(&events.status) = format!("房间已创建，正在监听端口 {port}，等待对方加入…");
     let attachments = Arc::new(AttachmentStore::default());
     bridge::spawn(
@@ -190,6 +238,8 @@ pub async fn create_room(
             connection,
             events,
             attachments,
+            display_name: params.display_name,
+            room_code: Zeroizing::new(room_code.clone()),
         }),
     );
     Ok(CreateRoomResult {
@@ -215,7 +265,7 @@ pub async fn join_room(
         room.host,
         room.port,
         psk_text.as_str(),
-        params.display_name,
+        params.display_name.clone(),
         SecureChatOptions {
             rotation_minutes: room.rotation_minutes,
             ..SecureChatOptions::default()
@@ -240,9 +290,17 @@ pub async fn join_room(
             connection,
             events,
             attachments,
+            display_name: params.display_name,
+            room_code: Zeroizing::new(params.room_code.trim().to_owned()),
         }),
     );
     Ok(JoinRoomResult { session_id })
+}
+
+/// 升级重启后取出恢复上下文（issue #47）；取出即删除，只会返回一次
+#[tauri::command]
+pub fn take_session_restore(app: AppHandle) -> Option<RestorePlan> {
+    session_restore::take(&app)
 }
 
 #[tauri::command]

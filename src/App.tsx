@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { flushSync } from 'react-dom';
 import { motion } from 'motion/react';
+import * as api from './api';
 import { ConnectionPanel, type ConnectionConfig } from './components/ConnectionPanel';
 import { MessageList } from './components/MessageList';
 import { NameSetup, loadDisplayName, saveDisplayName } from './components/NameSetup';
@@ -110,6 +111,42 @@ export default function App() {
       void joinRoom({ roomCode: config.roomCode.trim(), displayName: config.displayName.trim() });
     }
   };
+
+  // 升级重启后自动回到升级前的房间（issue #47）：创建方按原房间码重新监听，加入方重新加入。
+  // 恢复上下文在 Rust 侧取出即删除，这里再加一道保证只处理一次
+  const restoreHandled = useRef(false);
+  useEffect(() => {
+    if (restoreHandled.current) return;
+    restoreHandled.current = true;
+    let disposed = false;
+    void api
+      .takeSessionRestore()
+      .then((plan) => {
+        if (disposed || !plan) return;
+        // 面板同步回填角色、显示名与房间码，恢复失败时用户可以直接重试
+        setConfig((current) => ({
+          ...current,
+          mode: plan.role === 'host' ? 'create' : 'join',
+          displayName: plan.displayName,
+          roomCode: plan.roomCode,
+        }));
+        if (plan.role === 'host') {
+          void createRoom(
+            { displayName: plan.displayName, restoreRoomCode: plan.roomCode },
+            { restoring: true },
+          );
+        } else {
+          void joinRoom(
+            { roomCode: plan.roomCode, displayName: plan.displayName },
+            { restoring: true },
+          );
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      disposed = true;
+    };
+  }, [createRoom, joinRoom]);
 
   const sendCurrentMessage = () => {
     if (!input.trim() || !connected) return;

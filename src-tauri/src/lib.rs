@@ -5,6 +5,7 @@ mod desktop;
 mod diag_log;
 mod link_preview;
 mod preview;
+mod session_restore;
 mod updater;
 
 use tauri::Manager;
@@ -43,6 +44,7 @@ pub fn run() {
             commands::send_typing,
             commands::send_presence,
             commands::send_receipt,
+            commands::take_session_restore,
             link_preview::fetch_link_preview,
             link_preview::fetch_link_preview_image,
             updater::check_update,

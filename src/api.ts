@@ -9,6 +9,7 @@ import type {
   LinkPreviewMeta,
   OverKind,
   SessionEvent,
+  SessionRestore,
   SessionSnapshot,
   UpdateStatus,
 } from './types';
@@ -18,6 +19,8 @@ export const createRoom = (params: CreateRoomParams) =>
 export const joinRoom = (params: JoinRoomParams) =>
   invoke<JoinRoomResult>('join_room', { params });
 export const getSnapshot = () => invoke<SessionSnapshot>('get_snapshot');
+/** 升级重启后取出恢复上下文（issue #47）；没有或已失效时返回 null */
+export const takeSessionRestore = () => invoke<SessionRestore | null>('take_session_restore');
 
 export const disconnect = (sessionId: number, reason = '本地主动断开') =>
   invoke<void>('disconnect', { sessionId, reason });

@@ -10,6 +10,16 @@ export type OverKind = 'request' | 'accept' | 'reject' | 'cancel';
 
 export interface CreateRoomParams {
   displayName: string;
+  /** 升级重启后恢复原房间（issue #47）：按该房间码在同一端口用同一 PSK 重新监听 */
+  restoreRoomCode?: string;
+}
+
+/** 升级前保存的会话上下文（issue #47）；取出即删除，只会返回一次 */
+export interface SessionRestore {
+  role: 'host' | 'join';
+  roomCode: string;
+  displayName: string;
+  savedAtUnixMs: number;
 }
 
 export interface JoinRoomParams {

@@ -3,9 +3,12 @@ use std::sync::{
     Arc,
 };
 
+use securechat_core::diag::{emit as diag_emit, DiagLevel};
 use serde::Serialize;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, State};
 use tauri_plugin_updater::UpdaterExt;
+
+use crate::commands::AppState;
 
 static INSTALLING: AtomicBool = AtomicBool::new(false);
 
@@ -132,14 +135,16 @@ async fn check(app: &AppHandle, manual: bool) {
 }
 
 #[tauri::command]
-pub async fn install_update(app: AppHandle) -> Result<(), String> {
+pub async fn install_update(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     if INSTALLING.swap(true, Ordering::SeqCst) {
         return Ok(());
     }
-    match download_and_install(&app).await {
+    match download_and_install(&app, &state).await {
         Ok(()) => Ok(()),
         Err(message) => {
             INSTALLING.store(false, Ordering::SeqCst);
+            // 安装没有完成，应用不会重启：放弃恢复上下文，避免下次启动回到早已失效的房间
+            crate::session_restore::clear(&app);
             let message = friendly_error(message);
             emit(&app, UpdateStatus::with_message("error", message.clone()));
             Err(message)
@@ -147,11 +152,19 @@ pub async fn install_update(app: AppHandle) -> Result<(), String> {
     }
 }
 
-async fn download_and_install(app: &AppHandle) -> Result<(), String> {
+async fn download_and_install(app: &AppHandle, state: &AppState) -> Result<(), String> {
     let updater = app.updater().map_err(|error| error.to_string())?;
     let Some(update) = updater.check().await.map_err(|error| error.to_string())? else {
         return Err("已经是最新版本".into());
     };
+
+    // 安装会重启应用、丢失当前会话：先把会话上下文加密落盘，重启后自动回到房间（issue #47）。
+    // 保存失败不阻止升级，只是重启后需要手动进入房间
+    if let Some(plan) = state.restore_plan() {
+        if let Err(error) = crate::session_restore::save(app, &plan) {
+            diag_emit(DiagLevel::Warn, "session_restore_save_failed", error);
+        }
+    }
 
     let mut status = UpdateStatus::new("downloading");
     status.version = Some(update.version.clone());

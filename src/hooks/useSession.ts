@@ -135,6 +135,8 @@ export function useSession() {
       window.setTimeout(() => void loadPreview(message.uid!, url), delay);
     }
   }, [state.messages, loadPreview]);
+  /** 升级重启后正在恢复为加入方（issue #47）：连接建立前就断开时，把原因说明为恢复失败 */
+  const restoringJoin = useRef(false);
 
   const hydrateAttachment = useCallback(
     async (sessionId: number, payload: AttachmentReadyPayload) => {
@@ -207,6 +209,17 @@ export function useSession() {
 
       if (event.kind === 'disconnected') {
         revokeAttachmentUrls(current.messages);
+        // 加入方恢复时对方房间已不在（如对方也已退出）：说明是恢复失败而不是普通断开
+        if (restoringJoin.current) {
+          restoringJoin.current = false;
+          dispatch({
+            type: 'command-error',
+            status: '无法恢复升级前的会话：对方房间已关闭',
+            message: '无法恢复升级前的会话，请确认对方仍在房间内后重新加入。',
+          });
+        }
+      } else if (event.kind === 'state' && event.payload.state === 'established') {
+        restoringJoin.current = false;
       }
 
       if (event.kind === 'attachment-ready' && !event.payload.file) {
@@ -246,7 +259,7 @@ export function useSession() {
   }, [dispatch, finishOver, hydrateAttachment]);
 
   const createRoom = useCallback(
-    async (params: CreateRoomParams) => {
+    async (params: CreateRoomParams, options: { restoring?: boolean } = {}) => {
       try {
         const result = await api.createRoom(params);
         revokeAttachmentUrls(stateRef.current.messages);
@@ -254,37 +267,56 @@ export function useSession() {
           type: 'session-started',
           sessionId: result.sessionId,
           roomCode: result.roomCode,
-          status: '房间已创建，正在等待对方加入…',
+          status: options.restoring
+            ? '正在恢复升级前的会话…'
+            : '房间已创建，正在等待对方加入…',
         });
         dispatch({ type: 'snapshot', snapshot: await api.getSnapshot() });
       } catch (error) {
-        dispatch({
-          type: 'command-error',
-          status: `创建房间失败：${errorMessage(error)}`,
-          message: '创建房间失败，请检查监听地址和端口后重试。',
-        });
+        dispatch(
+          options.restoring
+            ? {
+                type: 'command-error',
+                status: `恢复会话失败：${errorMessage(error)}`,
+                message: '无法恢复升级前的会话，请重新创建房间。',
+              }
+            : {
+                type: 'command-error',
+                status: `创建房间失败：${errorMessage(error)}`,
+                message: '创建房间失败，请检查监听地址和端口后重试。',
+              },
+        );
       }
     },
     [dispatch],
   );
 
   const joinRoom = useCallback(
-    async (params: JoinRoomParams) => {
+    async (params: JoinRoomParams, options: { restoring?: boolean } = {}) => {
+      restoringJoin.current = options.restoring === true;
       try {
         const result = await api.joinRoom(params);
         revokeAttachmentUrls(stateRef.current.messages);
         dispatch({
           type: 'session-started',
           sessionId: result.sessionId,
-          status: '正在连接对方…',
+          status: options.restoring ? '正在恢复升级前的会话…' : '正在连接对方…',
         });
         dispatch({ type: 'snapshot', snapshot: await api.getSnapshot() });
       } catch (error) {
-        dispatch({
-          type: 'command-error',
-          status: `加入房间失败：${errorMessage(error)}`,
-          message: '加入房间失败，请检查房间码是否完整、是否仍然有效。',
-        });
+        dispatch(
+          options.restoring
+            ? {
+                type: 'command-error',
+                status: `恢复会话失败：${errorMessage(error)}`,
+                message: '无法恢复升级前的会话，请确认房间码后重新加入。',
+              }
+            : {
+                type: 'command-error',
+                status: `加入房间失败：${errorMessage(error)}`,
+                message: '加入房间失败，请检查房间码是否完整、是否仍然有效。',
+              },
+        );
       }
     },
     [dispatch],
@@ -293,6 +325,7 @@ export function useSession() {
   const disconnect = useCallback(async () => {
     const sessionId = stateRef.current.sessionId;
     if (sessionId === null) return;
+    restoringJoin.current = false;
     revokeAttachmentUrls(stateRef.current.messages);
     dispatch({ type: 'local-disconnected' });
     try {
