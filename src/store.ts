@@ -414,7 +414,8 @@ const applyEvent = (state: SessionState, event: SessionEvent): SessionState => {
       };
     }
     case 'receipt': {
-      // 只向前推进状态：解读中、已读不被之后的送达回执覆盖
+      // 状态总体只向前推进：解读中、已读不被之后的送达回执覆盖；
+      // 例外是已读的消息被对方再次解读（重新移入鼠标）时回到“解读中”，让对方看到重新闪烁
       const rank: Record<MessageStatus, number> = {
         sending: 0,
         sent: 1,
@@ -429,6 +430,7 @@ const applyEvent = (state: SessionState, event: SessionEvent): SessionState => {
             ? 'reading'
             : 'delivered';
       const uids = new Set(event.payload.uids);
+      const rereading = event.payload.kind === 'reading';
       return {
         ...current,
         messages: current.messages.map((message) =>
@@ -436,7 +438,7 @@ const applyEvent = (state: SessionState, event: SessionEvent): SessionState => {
           message.uid !== undefined &&
           uids.has(message.uid) &&
           message.status &&
-          rank[message.status] < rank[next]
+          (rereading || rank[message.status] < rank[next])
             ? { ...message, status: next }
             : message,
         ),

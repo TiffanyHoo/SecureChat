@@ -142,6 +142,25 @@ describe('sessionReducer', () => {
     expect(state.messages.at(-1)?.status).toBe('read');
   });
 
+  it('已读的消息被对方再次解读时回到解读中，看完后再次变为已读（issue #25）', () => {
+    let state = sendOwn(peerSupportsReceipts(started()), 'm1');
+    state = sessionReducer(state, {
+      type: 'event',
+      event: event(3, 'receipt', { kind: 'read', uids: ['m1'] } as never),
+    });
+    expect(state.messages.at(-1)?.status).toBe('read');
+    state = sessionReducer(state, {
+      type: 'event',
+      event: event(4, 'receipt', { kind: 'reading', uids: ['m1'] } as never),
+    });
+    expect(state.messages.at(-1)?.status).toBe('reading');
+    state = sessionReducer(state, {
+      type: 'event',
+      event: event(5, 'receipt', { kind: 'read', uids: ['m1'] } as never),
+    });
+    expect(state.messages.at(-1)?.status).toBe('read');
+  });
+
   it('对端不支持回执或本端关闭回执时不展示消息状态（issue #25）', () => {
     const unsupported = sendOwn(started(), 'm1');
     expect(unsupported.messages.at(-1)?.status).toBeUndefined();

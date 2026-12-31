@@ -451,7 +451,8 @@ export function useSession() {
   );
   const markReading = useCallback(
     (uid: string) => {
-      if (stateRef.current.sessionId === null || !stateRef.current.unreadPeerUids.includes(uid)) return;
+      // 已读过的消息再次移入鼠标也回执“解读中”，让对方看到重新闪烁；已读回执仍只发给尚未回执过已读的消息
+      if (stateRef.current.sessionId === null) return;
       const sessionId = stateRef.current.sessionId;
       const existing = readingTimers.current.get(uid);
       if (existing) {
